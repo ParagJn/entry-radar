@@ -331,3 +331,108 @@ def detect(dates: list[str], close, *, max_patterns: int = MAX_PATTERNS) -> list
             continue
         chosen.append((x0, xe, shaped))
     return [c[2] for c in sorted(chosen, key=lambda c: c[1], reverse=True)[:max_patterns]]
+
+
+# ----------------------------------------------------------------------------- patterns that just ended in a break
+RECENT_BREAK_DAYS = 30   # how far back to look for a pattern that has since broken
+_TOPS = ("double_top", "head_and_shoulders")
+
+
+def _line_at(line: dict, idx: dict[str, int], j: int) -> float:
+    """Value of a drawn line at bar j, extended past its end."""
+    i0, i1 = idx[line["start"]["date"]], idx[line["end"]["date"]]
+    p0, p1 = line["start"]["price"], line["end"]["price"]
+    return float(p1) if i1 == i0 else float(p0 + (p1 - p0) * (j - i0) / (i1 - i0))
+
+
+def _first_break(p: dict, idx: dict[str, int], arr: np.ndarray, m: int) -> tuple[int, str, dict] | None:
+    """First close after bar m-1 that finishes beyond one of the pattern's lines: (bar, 'up'|'down', the line it crossed)."""
+    n = len(arr)
+    if p["family"] == "trend":
+        up = next((l for l in p["lines"] if l["role"] == "upper"), None)
+        lo = next((l for l in p["lines"] if l["role"] == "lower"), None)
+        if up is None or lo is None:
+            return None
+        for j in range(m, n):
+            if arr[j] > _line_at(up, idx, j) * (1 + BREAK_PCT):
+                return j, "up", up
+            if arr[j] < _line_at(lo, idx, j) * (1 - BREAK_PCT):
+                return j, "down", lo
+        return None
+    neck = p["lines"][0] if p["lines"] else None
+    if neck is None:
+        return None
+    top = p["id"] in _TOPS
+    for j in range(m, n):
+        v = _line_at(neck, idx, j)
+        if top and arr[j] < v * (1 - BREAK_PCT):
+            return j, "down", neck
+        if not top and arr[j] > v * (1 + BREAK_PCT):
+            return j, "up", neck
+    return None
+
+
+def _overlaps(c: dict, start: str, end: str) -> bool:
+    """Does the current pattern `c` cover most of the stretch start..end? (ISO dates compare as text.)"""
+    lo, hi = max(c["start_date"], start), min(c["end_date"], end)
+    if hi <= lo:
+        return False
+    # sessions are not known from dates alone, so compare calendar spans
+    from datetime import date as _d
+    span = (_d.fromisoformat(end) - _d.fromisoformat(start)).days or 1
+    return (_d.fromisoformat(hi) - _d.fromisoformat(lo)).days > 0.5 * span
+
+
+def recent_break(dates: list[str], close, *, days: int = RECENT_BREAK_DAYS) -> dict | None:
+    """A pattern that was still forming within the last `days` sessions and has since closed beyond one of its lines.
+
+    Found by re-running the detector on the history as it stood on each recent day (so each step only uses data up to that
+    day), taking the latest day a pattern was still forming, then looking forward for the first close beyond a line."""
+    arr = np.asarray(close, float)
+    n = len(arr)
+    if len(dates) != n or n < MIN_BARS + 1 or not np.all(np.isfinite(arr)) or np.any(arr <= 0):
+        return None
+    idx = {d: i for i, d in enumerate(dates)}
+    if len(idx) != n:
+        return None
+    current = detect(dates, arr)
+    for k in range(1, days + 1):
+        m = n - k
+        if m < MIN_BARS:
+            break
+        for p in detect(dates[:m], arr[:m]):
+            if p["status"] != "forming":
+                continue
+            hit = _first_break(p, idx, arr, m)
+            if hit is None:
+                continue
+            jb, direction, line = hit
+            # A dip through a line of a pattern that is still on the chart today is not a break, it is just a wobble.
+            if any(c["id"] == p["id"] or _overlaps(c, p["start_date"], dates[jb]) for c in current):
+                continue
+            level_at = _line_at(line, idx, jb)
+            level_now = _line_at(line, idx, n - 1)
+            back_inside = bool(arr[-1] < level_now) if direction == "up" else bool(arr[-1] > level_now)
+            shaped = {**p, "status": "broke_up" if direction == "up" else "broke_down",
+                      "status_label": STATUS_LABEL["broke_up" if direction == "up" else "broke_down"]}
+            shaped["lines"] = [
+                {**l, "end": {"date": dates[n - 1], "price": round(_line_at(l, idx, n - 1), 2)}} for l in p["lines"]
+            ]
+            shaped["markers"] = [*p["markers"], {"date": dates[jb], "price": round(float(arr[jb]), 2), "label": "Break",
+                                                 "kind": "high" if direction == "up" else "low"}]
+            # the lines are drawn out to today, so the quoted levels must be today's values too
+            today = {l["role"]: next(x for x in shaped["lines"] if x["role"] == l["role"])["end"]["price"] for l in p["lines"]}
+            lv = {**p["levels"], "break_level": round(level_at, 2)}
+            if "upper" in today and "lower" in today:
+                lv.update(upper_now=today["upper"], lower_now=today["lower"], breakout=today["upper"], breakdown=today["lower"])
+            elif "neckline" in today:
+                lv["neckline"] = today["neckline"]
+            shaped["levels"] = lv
+            return {
+                "id": p["id"], "name": p["name"], "family": p["family"], "direction": direction,
+                "break_date": dates[jb], "level": round(level_at, 2), "level_now": round(level_now, 2),
+                "close_at_break": round(float(arr[jb]), 2), "sessions_ago": int(n - 1 - jb),
+                "move_since_pct": round((float(arr[-1]) / float(arr[jb]) - 1.0) * 100.0, 1),
+                "back_inside": back_inside, "pattern_sessions": int(p["sessions"]), "pattern": shaped,
+            }
+    return None

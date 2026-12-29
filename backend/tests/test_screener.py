@@ -4,13 +4,14 @@ import json
 import httpx
 import numpy as np
 import pandas as pd
+import sqlalchemy as sa
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
 from app.analysis import screener as S
 from app.analysis import screener_text as T
-from app.data import universe
+from app.data import nse_lists, universe
 
 SECRET = "sk-test-SECRET-KEY-123"
 
@@ -78,10 +79,12 @@ def test_relative_strength_is_a_rank_among_the_group():
 # ---- validation -----------------------------------------------------------------------------------------
 def test_clean_spec_defaults_and_normalising():
     s = S.clean_spec({})
-    assert s["universe"] == {"kind": "top", "size": 250} and s["conditions"] == [] and s["sort"] == {"metric": "rs_score", "dir": "desc"} and s["limit"] == 50
+    assert s["universe"] == {"kind": "index", "index": "nifty500"} and s["conditions"] == [] and s["limit"] == 100
+    assert s["sort"] == {"metric": "market_cap_cr", "dir": "desc"}      # no price rule, so it does not need (or wait for) prices
+    assert S.clean_spec({"conditions": [{"metric": "rsi14", "op": "gt", "value": 50}]})["sort"]["metric"] == "rs_score"
     s = S.clean_spec({"universe": {"size": 7}, "limit": 9999, "sort": {"metric": "stage", "dir": "asc"},
                       "conditions": [{"metric": "rsi14", "op": "between", "value": [70, 50]}, {"metric": "stage", "op": "in", "value": ["markup", "Markup"]}]})
-    assert s["universe"]["size"] == 250 and s["limit"] == 50 and s["sort"]["metric"] == "rs_score" and s["sort"]["dir"] == "asc"
+    assert s["universe"] == {"kind": "top", "size": 250} and s["limit"] == 100 and s["sort"]["metric"] == "rs_score" and s["sort"]["dir"] == "asc"
     assert s["conditions"][0]["value"] == [50.0, 70.0] and s["conditions"][1] == {"metric": "stage", "op": "eq", "value": "Markup"}
 
 
@@ -142,12 +145,37 @@ def test_row_out_is_json_safe():
 
 
 # ---- data layer -----------------------------------------------------------------------------------------
+NSE_CSV = (
+    "Company Name,Industry,Symbol,Series,ISIN Code\n"
+    "Tata Consultancy Services Ltd.,Information Technology,TCS,EQ,INE467B01029\n"
+    "Infosys Ltd.,Information Technology,INFY,EQ,INE009A01021\n"
+    "HDFC Bank Ltd.,Financial Services,HDFCBANK,EQ,INE040A01034\n"
+    "Bajaj Finance Ltd.,Financial Services,BAJFINANCE,EQ,INE296A01032\n"
+    "Mahindra & Mahindra Ltd.,Automobile and Auto Components,M&M,EQ,INE101A01026\n"
+    "Bajaj Auto Ltd.,Automobile and Auto Components,BAJAJ-AUTO,EQ,INE917I01010\n"
+    "Sun Pharmaceutical Industries Ltd.,Healthcare,SUNPHARMA,EQ,INE044A01036\n"
+    "Tiny Chem Ltd.,Chemicals,TINYCHEM,EQ,INE000000011\n"
+    "No Cap Ltd.,Capital Goods,NOCAP,EQ,INE000000012\n"
+    "Reliance Industries Ltd.,Oil Gas & Consumable Fuels,RELIANCE,EQ,INE002A01018\n"
+    "Axis Bank Ltd.,Financial Services,AXISBANK,EQ,INE238A01034\n"
+)
+CAPS = {"TCS": 893921.0, "INFY": 440914.0, "HDFCBANK": 1313255.0, "BAJFINANCE": 560000.0, "M&M": 415128.0, "BAJAJ-AUTO": 286577.0,
+        "SUNPHARMA": 400000.0, "TINYCHEM": 900.0, "RELIANCE": 1652323.0, "AXISBANK": 380000.0}   # NOCAP has none
+BANKS = {"HDFCBANK", "AXISBANK"}
+
+
 @pytest.fixture(autouse=True)
-def _clean(monkeypatch):
+def _clean(monkeypatch, tmp_path):
     universe.clear_cache()
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "CACHE_DIR", tmp_path / "nse")
+    monkeypatch.setattr(nse_lists, "_download", lambda file: NSE_CSV)
+    monkeypatch.setattr(universe, "_yahoo_caps", lambda: dict(CAPS))
+    monkeypatch.setattr(universe, "_yahoo_banks", lambda: set(BANKS))
     monkeypatch.delenv("IBM_ICA_API_KEY", raising=False)
     yield
     universe.clear_cache()
+    nse_lists.clear_cache()
 
 
 def fake_hist(symbols):
@@ -186,6 +214,8 @@ def client(monkeypatch):
     members = [{"symbol": f"S{i}.NS", "name": f"Stock {i}", "market_cap_cr": 1000.0 + i} for i in range(6)]
     monkeypatch.setattr(universe, "_yahoo_top", lambda size: members[:size])
     monkeypatch.setattr(universe, "_yahoo_history", fake_hist)
+    from app import db
+    db.upgrade()          # the app does this at start-up; a bare TestClient does not run start-up
     return TestClient(main.app)
 
 
@@ -310,3 +340,484 @@ def test_interpret_returns_rules_without_fetching_any_prices(client, configured,
 
 def test_interpret_without_a_key(client):
     assert client.post("/api/screener/interpret", json={"question": "stocks in markup"}).status_code == 503
+
+
+# ================================================================================================
+# TradingView watchlists: NSE lists, sectors, market cap, symbol naming and the export file
+# ================================================================================================
+# ---- TradingView names ----------------------------------------------------------------------
+@pytest.mark.parametrize("code,expected", [
+    ("TCS", "NSE:TCS"), ("tcs", "NSE:TCS"), ("M&M", "NSE:M_M"), ("BAJAJ-AUTO", "NSE:BAJAJ_AUTO"), ("360ONE", "NSE:360ONE"),
+    ("J&KBANK", "NSE:J_KBANK"), ("NAM-INDIA", "NSE:NAM_INDIA"),
+])
+def test_tradingview_names_match_what_tradingview_uses(code, expected):
+    assert S.tv_symbol(code) == expected
+
+
+@pytest.mark.parametrize("bad", ["", " ", "BAD SYM", "A,B", "NSE:TCS", "TCS.NS", "x" * 30, "=cmd", "A\nB", None])
+def test_tradingview_names_reject_anything_that_is_not_an_nse_code(bad):
+    assert S.tv_symbol(bad) is None
+
+
+def test_tradingview_text_is_one_symbol_per_line_deduped_with_a_final_newline():
+    t = S.tradingview_text(["NSE:A", "NSE:B", "NSE:A", "", "NSE:C"])
+    assert t == "NSE:A\nNSE:B\nNSE:C\n" and "\r" not in t
+    assert S.tradingview_text([]) == ""
+
+
+# ---- the official NSE list loader -----------------------------------------------------------
+def test_parse_reads_symbol_name_and_sector_and_drops_bad_rows():
+    rows = nse_lists.parse(NSE_CSV + "Dup,Chemicals,TCS,EQ,X\nBad Row,Chemicals,bad sym!,EQ,X\n,Chemicals,,EQ,X\n")
+    codes = [r["symbol"] for r in rows]
+    assert codes[:3] == ["TCS", "INFY", "HDFCBANK"] and "M&M" in codes and "BAJAJ-AUTO" in codes
+    assert codes.count("TCS") == 1 and "BAD SYM!" not in codes and "" not in codes
+    assert rows[0] == {"symbol": "TCS", "name": "Tata Consultancy Services Ltd.", "industry": "Information Technology"}
+
+
+def test_parse_refuses_a_file_with_the_wrong_columns():
+    with pytest.raises(ValueError):
+        nse_lists.parse("a,b,c\n1,2,3\n")
+    assert nse_lists.parse("Company Name,Industry,Symbol\n") == []
+
+
+def test_load_returns_a_labelled_dated_sourced_list_and_saves_a_copy():
+    lst = nse_lists.load("nifty500")
+    assert lst["label"] == "NIFTY 500" and lst["source"] and lst["stale"] is False and len(lst["members"]) == 11
+    assert len(lst["fetched_on"]) == 10 and (nse_lists.CACHE_DIR / "nifty500.csv").exists()
+
+
+def test_load_falls_back_to_the_saved_copy_and_says_so(monkeypatch):
+    nse_lists.load("nifty500")
+    nse_lists.clear_cache()
+
+    def down(_):
+        raise LookupError("NSE answered 503")
+
+    monkeypatch.setattr(nse_lists, "_download", down)
+    lst = nse_lists.load("nifty500")
+    assert lst["stale"] is True and len(lst["members"]) == 11
+
+
+def test_load_with_no_network_and_no_saved_copy_fails_plainly(monkeypatch):
+    monkeypatch.setattr(nse_lists, "_download", lambda _: (_ for _ in ()).throw(LookupError("down")))
+    with pytest.raises(LookupError) as e:
+        nse_lists.load("nifty200")
+    assert "could not get the official NSE stock list" in str(e.value) and "Traceback" not in str(e.value)
+
+
+def test_load_does_not_trust_a_tiny_or_garbled_download(monkeypatch):
+    nse_lists.load("nifty500")
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "_download", lambda _: "Company Name,Industry,Symbol\nA,B,TCS\n")   # valid shape, but far too few rows
+    assert nse_lists.load("nifty500")["stale"] is True                                                   # kept the good saved copy
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "_download", lambda _: "<html>blocked</html>")
+    assert nse_lists.load("nifty500")["stale"] is True
+
+
+def test_load_only_knows_the_named_indexes():
+    with pytest.raises(LookupError):
+        nse_lists.load("../../etc/passwd")
+    with pytest.raises(LookupError):
+        nse_lists.load("nifty9000")
+
+
+# ---- sector and market-cap rules --------------------------------------------------------------
+def test_sector_names_are_matched_loosely_but_must_be_real():
+    c = S.clean_condition({"metric": "sector", "op": "in", "value": ["information technology", "BANKS", "Banks"]})
+    assert c == {"metric": "sector", "op": "in", "value": ["Information Technology", "Banks"]}
+    assert S.clean_condition({"metric": "sector", "op": "eq", "value": "healthcare"})["value"] == "Healthcare"
+    for bad in ("Cryptocurrency", "", "Tech"):
+        with pytest.raises(S.SpecError) as e:
+            S.clean_condition({"metric": "sector", "op": "eq", "value": bad})
+        assert "Sectors are NSE's own" in str(e.value)
+    with pytest.raises(S.SpecError):
+        S.clean_condition({"metric": "sector", "op": "gt", "value": "Healthcare"})
+
+
+def test_an_index_universe_is_validated_against_the_known_list():
+    assert S.clean_spec({"universe": {"index": "midcap150"}})["universe"] == {"kind": "index", "index": "midcap150"}
+    assert S.clean_spec({"universe": {"index": "made-up"}})["universe"] == {"kind": "index", "index": "nifty500"}
+    assert S.clean_spec({"universe": {"index": "../x"}})["universe"]["index"] == "nifty500"
+
+
+def test_a_screen_without_price_rules_skips_the_price_download():
+    assert S.needs_prices(S.clean_spec({"conditions": [{"metric": "market_cap_cr", "op": "gt", "value": 5000}, {"metric": "sector", "op": "eq", "value": "Healthcare"}]})) is False
+    assert S.needs_prices(S.clean_spec({"conditions": [{"metric": "rsi14", "op": "gt", "value": 50}]})) is True
+    assert S.needs_prices(S.clean_spec({"sort": {"metric": "change_5d_pct", "dir": "desc"}})) is True
+
+
+def tv_run(client, conds, **kw):
+    spec = {"universe": {"index": "nifty500"}, "conditions": conds, "sort": {"metric": "market_cap_cr", "dir": "desc"}, "limit": 100, **kw}
+    return spec, client.post("/api/screener/run", json={"spec": spec})
+
+
+@pytest.fixture
+def no_prices(monkeypatch):
+    def boom(_):
+        raise AssertionError("a market-cap / sector screen must not download prices")
+
+    monkeypatch.setattr(universe, "_yahoo_history", boom)
+
+
+def test_it_and_banks_over_5000_crore_returns_exactly_the_right_companies(client, no_prices):
+    spec, r = tv_run(client, [{"metric": "sector", "op": "in", "value": ["Information Technology", "Banks"]}, {"metric": "market_cap_cr", "op": "gt", "value": 5000}])
+    j = r.json()
+    assert r.status_code == 200 and j["prices_used"] is False
+    assert [x["symbol"] for x in j["rows"]] == ["HDFCBANK.NS", "TCS.NS", "INFY.NS", "AXISBANK.NS"]       # by market cap, high to low
+    assert [x["tv_symbol"] for x in j["rows"]] == ["NSE:HDFCBANK", "NSE:TCS", "NSE:INFY", "NSE:AXISBANK"]
+    assert "BAJFINANCE.NS" not in {x["symbol"] for x in j["rows"]}      # Financial Services, but not a bank
+    assert j["universe_note"]["label"] == "NIFTY 500" and j["universe_note"]["source"] and j["universe_note"]["fetched_on"]
+
+
+def test_banks_means_banks_not_all_financial_services(client, no_prices):
+    _, r = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Banks"}])
+    assert {x["symbol"] for x in r.json()["rows"]} == {"HDFCBANK.NS", "AXISBANK.NS"}
+    _, r = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Financial Services"}])
+    assert {x["symbol"] for x in r.json()["rows"]} == {"HDFCBANK.NS", "AXISBANK.NS", "BAJFINANCE.NS"}
+
+
+def test_a_missing_market_cap_is_never_treated_as_a_match(client, no_prices):
+    _, r = tv_run(client, [{"metric": "market_cap_cr", "op": "lt", "value": 1_000_000}, {"metric": "sector", "op": "eq", "value": "Capital Goods"}])
+    j = r.json()
+    assert j["matched"] == 0 and j["rows"] == []                                  # NOCAP has no figure: "under 10 lakh crore" must not include it
+    assert any("had no market cap figure" in n for n in j["notes"])               # and the page is told, not left to wonder
+    _, r = tv_run(client, [{"metric": "market_cap_cr", "op": "lt", "value": 1000}])
+    assert [x["symbol"] for x in r.json()["rows"]] == ["TINYCHEM.NS"]
+
+
+def test_symbols_with_ampersands_and_hyphens_get_tradingview_names(client, no_prices):
+    _, r = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Automobile and Auto Components"}])
+    assert {x["tv_symbol"] for x in r.json()["rows"]} == {"NSE:M_M", "NSE:BAJAJ_AUTO"}
+
+
+def test_a_price_rule_still_works_on_an_index_universe(client, monkeypatch):
+    monkeypatch.setattr(universe, "_yahoo_history", fake_hist)
+    _, r = tv_run(client, [{"metric": "stage", "op": "eq", "value": "Markup"}, {"metric": "sector", "op": "eq", "value": "Information Technology"}])
+    j = r.json()
+    assert r.status_code == 200 and j["prices_used"] is True and {x["symbol"] for x in j["rows"]} == {"TCS.NS", "INFY.NS"} and j["rows"][0]["rs_score"]
+
+
+def test_the_page_is_told_when_nse_could_not_be_reached(client, no_prices, monkeypatch):
+    client.post("/api/screener/run", json={"spec": {"universe": {"index": "nifty500"}, "conditions": []}})
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "_download", lambda _: (_ for _ in ()).throw(LookupError("down")))
+    j = client.post("/api/screener/run", json={"spec": {"universe": {"index": "nifty500"}, "conditions": []}}).json()
+    assert j["universe_note"]["stale"] is True and any("saved copy" in n for n in j["notes"])
+
+
+def test_a_bank_rule_fails_plainly_when_yahoo_cannot_tell_us_who_the_banks_are(client, no_prices, monkeypatch):
+    monkeypatch.setattr(universe, "_yahoo_banks", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    _, r = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Banks"}])
+    assert r.status_code == 502 and "bank list" in r.json()["detail"]
+    _, ok = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Information Technology"}])    # other sectors do not need that list
+    assert ok.status_code == 200
+
+
+def test_a_market_cap_rule_fails_plainly_when_yahoo_has_no_caps(client, no_prices, monkeypatch):
+    monkeypatch.setattr(universe, "_yahoo_caps", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    _, r = tv_run(client, [{"metric": "market_cap_cr", "op": "gt", "value": 5000}])
+    assert r.status_code == 502 and "market cap" in r.json()["detail"]
+
+
+# ---- the export file --------------------------------------------------------------------------
+def export(client, conds, name="IT and banks", **kw):
+    spec = {"universe": {"index": "nifty500"}, "conditions": conds, "sort": {"metric": "market_cap_cr", "dir": "desc"}, "limit": 100, **kw}
+    return client.post("/api/screener/tradingview", json={"spec": spec, "name": name})
+
+
+def test_the_export_is_a_plain_text_file_tradingview_accepts(client, no_prices):
+    r = export(client, [{"metric": "sector", "op": "in", "value": ["Information Technology", "Banks"]}, {"metric": "market_cap_cr", "op": "gt", "value": 5000}])
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+    assert r.text == "NSE:HDFCBANK\nNSE:TCS\nNSE:INFY\nNSE:AXISBANK\n"
+    assert r.headers["x-symbol-count"] == "4" and r.headers["cache-control"] == "no-store"
+    assert r.headers["content-disposition"].startswith('attachment; filename="it-and-banks-') and r.headers["content-disposition"].endswith('.txt"')
+
+
+def test_the_export_holds_every_match_not_just_the_rows_shown_on_the_page(client, no_prices):
+    r = export(client, [], limit=2)
+    shown = tv_run(client, [], limit=2)[1].json()
+    assert len(shown["rows"]) == 2 and shown["matched"] == 11
+    assert len(r.text.splitlines()) == 11
+
+
+def test_an_empty_result_is_an_explained_error_not_an_empty_file(client, no_prices):
+    r = export(client, [{"metric": "market_cap_cr", "op": "gt", "value": 99_999_999}])
+    assert r.status_code == 422 and "nothing to export" in r.json()["detail"]
+
+
+def test_the_export_drops_any_ticker_that_is_not_on_nses_official_list(client, no_prices):
+    spec = {"universe": {"symbols": ["TCS.NS", "FAKECO.NS", "NSE:INFY", "SCAM", "AAPL"]}, "conditions": [], "sort": {"metric": "market_cap_cr", "dir": "desc"}, "limit": 100}
+    r = client.post("/api/screener/tradingview", json={"spec": spec, "name": "x"})
+    assert r.status_code == 200 and r.text == "NSE:TCS\nNSE:INFY\n"          # only the two real NSE stocks, in market-cap order
+
+
+def test_an_export_of_only_made_up_tickers_is_refused_not_written(client, no_prices):
+    spec = {"universe": {"symbols": ["FAKECO.NS", "SCAM.NS"]}, "conditions": []}
+    r = client.post("/api/screener/tradingview", json={"spec": spec})
+    assert r.status_code == 422 and "official" in r.json()["detail"]
+
+
+def test_extra_fields_in_the_request_cannot_add_symbols(client, no_prices):
+    spec = {"universe": {"index": "nifty500"}, "conditions": [], "symbols": ["NSE:EVIL"], "extra": "NSE:EVIL", "sort": {"metric": "market_cap_cr", "dir": "desc"}, "limit": 100}
+    lines = client.post("/api/screener/tradingview", json={"spec": spec, "name": "x"}).text.splitlines()
+    assert "NSE:EVIL" not in lines and len(lines) == 11 and all(x.startswith("NSE:") for x in lines)
+
+
+def test_the_export_refuses_a_universe_that_is_not_an_official_list(client, no_prices):
+    r = client.post("/api/screener/tradingview", json={"spec": {"universe": {"size": 100}, "conditions": []}})
+    assert r.status_code == 422 and "official" in r.json()["detail"]
+
+
+def test_the_export_validates_its_rules_like_everything_else(client, no_prices):
+    r = export(client, [{"metric": "pe", "op": "gt", "value": 5}])
+    assert r.status_code == 422 and "pe" in r.json()["detail"]
+    assert client.post("/api/screener/tradingview", json={}).status_code == 422
+
+
+@pytest.mark.parametrize("name", ["../../etc/passwd", 'a"b\r\nSet-Cookie: x=1', "<script>", "", "日本語", "x" * 60])
+def test_the_file_name_can_never_carry_anything_but_letters_digits_and_dashes(client, no_prices, name):
+    r = export(client, [], name=name)
+    cd = r.headers["content-disposition"]
+    assert r.status_code == 200 and "\r" not in cd and "\n" not in cd and "/" not in cd and ".." not in cd
+    assert __import__("re").fullmatch(r'attachment; filename="[a-z0-9-]+\.txt"', cd)
+
+
+def test_a_very_long_name_is_rejected_not_truncated_silently(client, no_prices):
+    assert client.post("/api/screener/tradingview", json={"spec": {"conditions": []}, "name": "x" * 61}).status_code == 422
+
+
+# ---- asking in plain language for a list ----------------------------------------------------------
+IT_BANKS = {"title": "IT and banking, over 5,000 crore", "universe": {"index": "nifty500"},
+            "conditions": [{"metric": "sector", "op": "in", "value": ["Information Technology", "Banks"]}, {"metric": "market_cap_cr", "op": "gt", "value": 5000}],
+            "sort": {"metric": "market_cap_cr", "dir": "desc"}, "limit": 100, "unsupported": []}
+
+
+def test_the_ai_is_told_about_sectors_indexes_crore_and_not_to_name_stocks(client, configured):
+    seen = []
+
+    def handler(req):
+        seen.append(json.loads(req.content)["messages"][0]["content"])
+        return httpx.Response(200, json=reply(IT_BANKS))
+
+    j = gateway(client, handler).post("/api/screener/ask", json={"question": "Nifty 500 stocks in IT and banking, market cap above Rs 5,000 crore"}).json()
+    sysmsg = seen[0]
+    assert "Information Technology" in sysmsg and "nifty500" in sysmsg and "CRORE" in sysmsg and "never name individual stocks" in sysmsg.lower().replace("you ", "")
+    assert [x["symbol"] for x in j["rows"]] == ["HDFCBANK.NS", "TCS.NS", "INFY.NS", "AXISBANK.NS"] and j["summary"].startswith("Stocks among the NIFTY 500 stocks")
+
+
+def test_an_ai_that_invents_a_sector_or_an_index_is_corrected_or_stopped(client, configured):
+    bad = {**IT_BANKS, "conditions": [{"metric": "sector", "op": "eq", "value": "Cryptocurrency"}]}
+    replies, prompts = [bad, IT_BANKS], []
+
+    def handler(req):
+        prompts.append(json.loads(req.content)["messages"][1]["content"])
+        return httpx.Response(200, json=reply(replies[len(prompts) - 1]))
+
+    j = gateway(client, handler).post("/api/screener/ask", json={"question": "IT and banks"}).json()
+    assert len(prompts) == 2 and "Cryptocurrency" in prompts[1] and j["source"] == "ai" and j["rows"]
+    j = gateway(client, lambda req: httpx.Response(200, json=reply({**IT_BANKS, "universe": {"index": "nifty9000"}}))).post("/api/screener/ask", json={"question": "IT and banks"}).json()
+    assert j["spec"]["universe"] == {"kind": "index", "index": "nifty500"}        # an unknown index becomes the default, never a made-up list
+
+
+def test_symbols_the_ai_volunteers_are_ignored_entirely(client, configured):
+    sneaky = {**IT_BANKS, "symbols": ["NSE:FAKE"], "universe": {"index": "nifty500", "symbols": ["FAKE.NS"]}, "watchlist": ["NSE:SCAM"]}
+    j = gateway(client, lambda req: httpx.Response(200, json=reply(sneaky))).post("/api/screener/ask", json={"question": "IT and banks"}).json()
+    assert j["spec"]["universe"] == {"kind": "index", "index": "nifty500"}
+    assert "FAKE" not in json.dumps(j) and "SCAM" not in json.dumps(j)
+    assert [x["symbol"] for x in j["rows"]] == ["HDFCBANK.NS", "TCS.NS", "INFY.NS", "AXISBANK.NS"]
+    only_fake = {**IT_BANKS, "universe": {"symbols": ["FAKE.NS"]}}
+    k = gateway(client, lambda req: httpx.Response(200, json=reply(only_fake))).post("/api/screener/interpret", json={"question": "IT and banks"}).json()
+    assert k["spec"]["universe"] == {"kind": "index", "index": "nifty500"}      # no index chosen: the default official list, never the AI's names
+
+
+def test_a_request_where_everything_was_left_out_is_refused_not_turned_into_the_whole_list(client, configured, no_prices):
+    only_names = {**IT_BANKS, "conditions": [], "unsupported": ["specific company names (Reliance, TCS, Infosys)"]}
+    for path in ("/api/screener/interpret", "/api/screener/ask"):
+        r = gateway(client, lambda req: httpx.Response(200, json=reply(only_names))).post(path, json={"question": "give me reliance, tcs and infosys"})
+        assert r.status_code == 422 and "Reliance" in r.json()["detail"] and "rows" not in r.json()
+    whole = {**IT_BANKS, "conditions": [], "unsupported": []}          # "give me the Nifty 500" really is the whole list
+    j = gateway(client, lambda req: httpx.Response(200, json=reply(whole))).post("/api/screener/ask", json={"question": "the whole nifty 500"}).json()
+    assert j["matched"] == 11
+    partly = {**IT_BANKS, "unsupported": ["dividend yield"]}           # some rules survived: run them and say what was left out
+    j = gateway(client, lambda req: httpx.Response(200, json=reply(partly))).post("/api/screener/ask", json={"question": "IT and banks with good dividends"}).json()
+    assert j["unsupported"] == ["dividend yield"] and j["rows"]
+
+
+# ================================================================================================
+# Saved screens: the question, the response and the matched symbols are stored in the database
+# ================================================================================================
+from app import db as _db
+from app.db import screen_repo
+
+
+def saved(client):
+    return client.get("/api/screener/history").json()["items"]
+
+
+def test_an_asked_screen_is_saved_with_its_prompt_response_and_every_matched_symbol(client, configured, no_prices):
+    q = "Nifty 500 stocks in IT and banking, market cap above Rs 5,000 crore"
+    j = gateway(client, lambda req: httpx.Response(200, json=reply(IT_BANKS))).post("/api/screener/ask", json={"question": q}).json()
+    assert j["run_id"] and "all_matches" not in j                                 # the page gets an id, never the raw symbol list
+    (item,) = saved(client)
+    assert item["id"] == j["run_id"] and item["prompt"] == q and item["title"] == IT_BANKS["title"] and item["source"] == "ai"
+    assert item["universe_label"] == "NIFTY 500" and item["matched"] == 4 and item["n_symbols"] == 4 and item["prices_used"] is False
+    full = client.get(f"/api/screener/history/{j['run_id']}").json()
+    assert full["response"]["rows"] == j["rows"] and full["response"]["spec"] == j["spec"] and full["response"]["summary"] == j["summary"]
+    assert full["response"]["run_id"] == j["run_id"] and full["prompt"] == q
+
+
+def test_a_hand_edited_screen_is_saved_too_with_its_own_prompt(client, no_prices):
+    spec, r = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Healthcare"}])
+    j = r.json()
+    assert j["run_id"] and saved(client)[0]["source"] == "manual" and saved(client)[0]["prompt"] is None
+    again = client.post("/api/screener/run", json={"spec": spec, "prompt": "pharma stocks"}).json()
+    assert [x["prompt"] for x in saved(client)][:2] == ["pharma stocks", None]
+    assert again["run_id"] != j["run_id"]
+
+
+def test_a_saved_screen_can_be_turned_off_per_request(client, no_prices):
+    j = client.post("/api/screener/run", json={"spec": {"universe": {"index": "nifty500"}, "conditions": []}, "save": False}).json()
+    assert j["run_id"] is None and saved(client) == []
+
+
+def test_the_saved_response_is_stored_as_it_was_shown_so_it_opens_without_any_network(client, monkeypatch, configured, no_prices):
+    j = gateway(client, lambda req: httpx.Response(200, json=reply(IT_BANKS))).post("/api/screener/ask", json={"question": "IT and banks"}).json()
+    for target in (nse_lists, universe):                                            # nothing may be fetched when opening or re-downloading
+        for name in ("_download", "_yahoo_caps", "_yahoo_banks", "_yahoo_history", "_yahoo_top"):
+            if hasattr(target, name):
+                monkeypatch.setattr(target, name, lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not fetch")))
+    full = client.get(f"/api/screener/history/{j['run_id']}")
+    f = client.get(f"/api/screener/history/{j['run_id']}/tradingview")
+    assert full.status_code == 200 and full.json()["response"]["rows"] == j["rows"]
+    assert f.status_code == 200 and f.text == "NSE:HDFCBANK\nNSE:TCS\nNSE:INFY\nNSE:AXISBANK\n" and f.headers["x-symbol-count"] == "4"
+
+
+def test_a_saved_file_holds_every_match_even_when_the_page_showed_fewer(client, no_prices):
+    j = tv_run(client, [], limit=2)[1].json()
+    assert len(j["rows"]) == 2 and j["matched"] == 11
+    assert saved(client)[0]["n_symbols"] == 11
+    assert len(client.get(f"/api/screener/history/{j['run_id']}/tradingview").text.splitlines()) == 11
+
+
+def test_history_lists_newest_first_and_can_be_limited(client, no_prices):
+    ids = [tv_run(client, [{"metric": "market_cap_cr", "op": "gt", "value": n}])[1].json()["run_id"] for n in (1, 2, 3)]
+    assert [x["id"] for x in saved(client)] == ids[::-1]
+    assert len(client.get("/api/screener/history?limit=2").json()["items"]) == 2
+    assert client.get("/api/screener/history?limit=0").status_code == 422 and client.get("/api/screener/history?limit=101").status_code == 422
+
+
+def test_old_saved_screens_are_pruned_to_the_limit(client, no_prices, monkeypatch):
+    monkeypatch.setenv("SCREEN_HISTORY_LIMIT", "3")
+    ids = [tv_run(client, [{"metric": "market_cap_cr", "op": "gt", "value": n}])[1].json()["run_id"] for n in range(1, 6)]
+    kept = [x["id"] for x in saved(client)]
+    assert kept == ids[:1:-1] and len(kept) == 3
+    with _db.connection() as conn:                                                  # their payload rows went with them
+        n = conn.execute(sa.text("SELECT COUNT(*) FROM screen_run_payloads")).scalar()
+    assert n == 3
+
+
+def test_a_bad_screen_limit_setting_falls_back_to_the_default(monkeypatch):
+    from app import config
+    monkeypatch.setenv("SCREEN_HISTORY_LIMIT", "lots")
+    assert config.screen_history_limit() == 50
+    monkeypatch.setenv("SCREEN_HISTORY_LIMIT", "0")
+    assert config.screen_history_limit() == 1
+
+
+def test_delete_removes_the_screen_and_its_data(client, no_prices):
+    j = tv_run(client, [])[1].json()
+    assert client.delete(f"/api/screener/history/{j['run_id']}").status_code == 204
+    assert saved(client) == [] and client.get(f"/api/screener/history/{j['run_id']}").status_code == 404
+    assert client.delete(f"/api/screener/history/{j['run_id']}").status_code == 404
+    with _db.connection() as conn:
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM screen_run_payloads")).scalar() == 0
+
+
+def test_a_screen_cannot_be_read_or_removed_by_another_owner(client, no_prices):
+    j = tv_run(client, [])[1].json()
+    with _db.connection() as conn:
+        assert screen_repo.get_run(conn, "someone-else", j["run_id"]) is None
+        assert screen_repo.list_runs(conn, "someone-else") == []
+        assert screen_repo.delete_run(conn, "someone-else", j["run_id"]) is False
+        assert screen_repo.get_run(conn, "local", j["run_id"]) is not None
+
+
+def test_unknown_or_hostile_ids_are_a_plain_404(client, no_prices):
+    for rid in ("nope", "../../etc/passwd", "1' OR '1'='1", "x" * 200):
+        for suffix in ("", "/tradingview"):
+            r = client.get(f"/api/screener/history/{rid}{suffix}")
+            assert r.status_code in (404, 405) and "Traceback" not in r.text
+
+
+def test_a_database_failure_never_loses_the_screen_result(client, no_prices, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(screen_repo, "save_run", boom)
+    r = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Healthcare"}])[1]
+    j = r.json()
+    assert r.status_code == 200 and j["run_id"] is None and [x["symbol"] for x in j["rows"]] == ["SUNPHARMA.NS"]
+    assert any("could not be saved" in n for n in j["notes"])
+
+
+def test_a_screen_that_found_nothing_is_still_saved_but_has_nothing_to_export(client, no_prices):
+    j = tv_run(client, [{"metric": "market_cap_cr", "op": "gt", "value": 99_999_999}])[1].json()
+    assert j["matched"] == 0 and saved(client)[0]["n_symbols"] == 0
+    r = client.get(f"/api/screener/history/{j['run_id']}/tradingview")
+    assert r.status_code == 422 and "no symbols" in r.json()["detail"]
+
+
+def test_a_failed_screen_is_not_saved(client, no_prices, monkeypatch):
+    monkeypatch.setattr(universe, "_yahoo_caps", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    assert tv_run(client, [{"metric": "market_cap_cr", "op": "gt", "value": 1}])[1].status_code == 502
+    assert client.post("/api/screener/run", json={"spec": {"conditions": [{"metric": "pe", "op": "gt", "value": 1}]}}).status_code == 422
+    assert saved(client) == []
+
+
+def test_a_saved_screen_with_a_tampered_symbol_list_never_writes_a_bad_line(client, no_prices):
+    j = tv_run(client, [])[1].json()
+    with _db.connection() as conn:                                                  # simulate a damaged or edited row
+        from app.db.schema import screen_run_payloads as pay
+        conn.execute(pay.update().where(pay.c.run_id == j["run_id"]).values(tv_symbols=["NSE:TCS", "NSE:A\nNSE:EVIL", "=cmd|calc", 5, None, "NSE:INFY"]))
+    assert client.get(f"/api/screener/history/{j['run_id']}/tradingview").text == "NSE:TCS\nNSE:INFY\n"
+
+
+def test_a_prompt_is_stored_trimmed_and_capped(client, no_prices):
+    long = "  " + "x" * 600 + "  "
+    assert client.post("/api/screener/run", json={"spec": {"conditions": []}, "prompt": long}).status_code == 422       # too long is refused, not cut silently
+    j = client.post("/api/screener/run", json={"spec": {"conditions": []}, "prompt": "   pharma   "}).json()
+    assert saved(client)[0]["prompt"] == "pharma" and j["run_id"]
+    client.post("/api/screener/run", json={"spec": {"conditions": []}, "prompt": "   "})
+    assert saved(client)[0]["prompt"] is None
+
+
+def test_repeating_a_saved_screen_from_its_stored_rules_gives_a_fresh_run(client, no_prices):
+    first = tv_run(client, [{"metric": "sector", "op": "eq", "value": "Healthcare"}])[1].json()
+    stored = client.get(f"/api/screener/history/{first['run_id']}").json()["response"]["spec"]
+    again = client.post("/api/screener/run", json={"spec": stored}).json()
+    assert again["run_id"] != first["run_id"] and again["rows"] == first["rows"] and len(saved(client)) == 2
+
+
+def test_a_screen_run_from_the_interpreted_rules_keeps_its_ai_title_and_source(client, no_prices):
+    spec = {"universe": {"index": "nifty500"}, "conditions": [{"metric": "sector", "op": "eq", "value": "Healthcare"}]}
+    j = client.post("/api/screener/run", json={"spec": spec, "prompt": "pharma stocks", "title": "Healthcare stocks", "source": "ai"}).json()
+    assert j["title"] == "Healthcare stocks" and j["source"] == "ai"
+    (item,) = saved(client)
+    assert item["title"] == "Healthcare stocks" and item["source"] == "ai" and item["prompt"] == "pharma stocks"
+    assert client.get(f"/api/screener/history/{j['run_id']}").json()["response"]["title"] == "Healthcare stocks"
+    k = client.post("/api/screener/run", json={"spec": spec}).json()                  # nothing passed: a plain hand-built screen
+    assert k["title"] == "Your screen" and k["source"] == "manual"
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("  Healthcare \n\t stocks  ", "Healthcare stocks"), ("Buy now: sure profit", "Your screen"), ("", "Your screen"), ("\x00\x07", "Your screen"),
+    ("x" * 120, "x" * 80), ("<script>alert(1)</script>", "<script>alert(1)</script>"),
+])
+def test_a_title_sent_back_by_the_page_is_cleaned(client, no_prices, title, expected):
+    j = client.post("/api/screener/run", json={"spec": {"conditions": []}, "title": title}).json()
+    assert j["title"] == expected                       # shown as plain text by the page; never run as markup
+
+
+def test_an_unknown_source_label_is_refused(client, no_prices):
+    assert client.post("/api/screener/run", json={"spec": {"conditions": []}, "source": "admin"}).status_code == 422

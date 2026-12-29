@@ -25,7 +25,7 @@ def test_every_table_compiles_for_postgres_and_sqlite():
 def test_no_integer_primary_keys_no_native_enum_no_naive_timestamps():
     assert {t.name for t in metadata.sorted_tables} == {
         "analyses", "analysis_payloads", "watchlist_items", "paper_trades",
-        "live_txns", "price_quotes", "tax_settings", "tax_carry_forward"}
+        "live_txns", "price_quotes", "tax_settings", "tax_carry_forward", "screen_runs", "screen_run_payloads"}
     natural_keys = {("price_quotes", "symbol"), ("tax_settings", "owner_id")}  # natural keys, never autoincrement
     for table in metadata.sorted_tables:
         for pk in table.primary_key.columns:
@@ -39,13 +39,13 @@ def test_no_integer_primary_keys_no_native_enum_no_naive_timestamps():
             assert col.server_default is None, f"{table.name}.{col.name} must not use a server default"
             if isinstance(col.type, sa.DateTime):
                 assert col.type.timezone, f"{table.name}.{col.name} must be timezone-aware"
-        if table.name not in ("analysis_payloads", "price_quotes"):  # price_quotes is shared market data
+        if table.name not in ("analysis_payloads", "screen_run_payloads", "price_quotes"):  # payload tables hang off their parent; price_quotes is shared
             assert isinstance(table.c.owner_id.type, sa.String) and not table.c.owner_id.nullable
 
 
 def test_foreign_keys_have_explicit_ondelete():
     fks = {(fk.parent.table.name, fk.ondelete) for t in metadata.sorted_tables for fk in t.foreign_keys}
-    assert fks == {("analysis_payloads", "CASCADE"), ("paper_trades", "SET NULL"), ("live_txns", "SET NULL")}
+    assert fks == {("analysis_payloads", "CASCADE"), ("paper_trades", "SET NULL"), ("live_txns", "SET NULL"), ("screen_run_payloads", "CASCADE")}
 
 
 def test_url_normalisation():
@@ -69,7 +69,7 @@ def test_sqlite_foreign_keys_pragma_is_on():
 
 def test_migration_matches_schema_py():
     db.upgrade()
-    assert db.current_revision() == db.head_revision() == "0002"
+    assert db.current_revision() == db.head_revision() == "0003"
     assert db.schema_diff() == []
 
 
@@ -80,7 +80,7 @@ def test_upgrade_is_idempotent_and_cli_works(capsys):
     assert main(["upgrade"]) == 0
     assert main(["check"]) == 0
     assert main(["current"]) == 0
-    assert "0002" in capsys.readouterr().out
+    assert "0003" in capsys.readouterr().out
     assert main(["nope"]) == 2
 
 
@@ -110,11 +110,12 @@ def test_live_tables_use_integer_paise_never_float_or_numeric():
 
 def test_migration_0002_up_and_down_on_sqlite():
     db.upgrade()
-    assert db.current_revision() == "0002"
+    assert db.current_revision() == "0003"
+    from alembic import command
+    command.downgrade(db.migrate.alembic_config(), "0002")
     with db.connection() as conn:
         names = set(sa.inspect(conn).get_table_names())
     assert {"live_txns", "price_quotes", "tax_settings", "tax_carry_forward"} <= names
-    from alembic import command
     command.downgrade(db.migrate.alembic_config(), "0001")
     assert db.current_revision() == "0001"
     with db.connection() as conn:
@@ -140,3 +141,26 @@ def test_live_txns_sell_cannot_carry_a_plan_and_checks_hold():
             except sa.exc.IntegrityError:
                 continue
             raise AssertionError(f"database accepted {bad}")
+
+
+def test_migration_0003_screen_history_up_and_down_keeps_older_data():
+    from alembic import command
+    db.upgrade()
+    with db.connection() as conn:
+        names = set(sa.inspect(conn).get_table_names())
+        repo.add_watch(conn, "local", "KROSS.NS", "kept")
+    assert {"screen_runs", "screen_run_payloads"} <= names
+    command.downgrade(db.migrate.alembic_config(), "0002")
+    assert db.current_revision() == "0002"
+    with db.connection() as conn:
+        names = set(sa.inspect(conn).get_table_names())
+        assert len(repo.list_watchlist(conn, "local")) == 1                      # nothing else was touched
+    assert not ({"screen_runs", "screen_run_payloads"} & names) and {"live_txns", "analyses", "watchlist_items"} <= names
+    db.upgrade()
+    assert db.current_revision() == "0003" and db.schema_diff() == []
+
+
+def test_screen_history_json_columns_are_jsonb_on_postgres_only():
+    for col in ("response", "tv_symbols"):
+        assert "JSONB" in str(CreateTable(metadata.tables["screen_run_payloads"]).compile(dialect=postgresql.dialect()))
+        assert "JSONB" not in str(CreateTable(metadata.tables["screen_run_payloads"]).compile(dialect=sqlite.dialect()))

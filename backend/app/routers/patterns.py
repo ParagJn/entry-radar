@@ -80,7 +80,7 @@ async def chart_patterns(body: PatternsIn, request: Request):
     guide = text.guide_list()
     if len(close) < patterns.MIN_BARS:
         return {
-            "symbol": body.symbol, "as_of": dates[-1], "patterns": [], "guide": guide, "source": "template", "warnings": [],
+            "symbol": body.symbol, "as_of": dates[-1], "patterns": [], "recent_break": None, "guide": guide, "source": "template", "warnings": [],
             "commentary": {
                 "headline": "Not enough history to look for patterns",
                 "body": f"Chart patterns need at least {patterns.MIN_BARS} trading days of prices. This analysis has {len(close)}. Analyse a longer date range and this view will fill in.",
@@ -88,11 +88,14 @@ async def chart_patterns(body: PatternsIn, request: Request):
             },
         }
     found = await asyncio.to_thread(patterns.detect, dates, close)
+    rb = await asyncio.to_thread(patterns.recent_break, dates, close)
+    if rb and any(p["id"] == rb["id"] and p["start_date"] == rb["pattern"]["start_date"] for p in found):
+        rb = None  # already shown as a current pattern (a break from the last session or two)
     ctx = text.market_context(dates, close)
-    commentary, source, warnings = text.template_commentary(found, ctx), "template", []
+    commentary, source, warnings = text.template_commentary(found, ctx, rb), "template", []
     if body.narrate and config.ica_configured():
         try:
-            ai, warn = await asyncio.wait_for(_ai_commentary(text.ai_digest(found, ctx, body.symbol), getattr(request.app.state, "http", None)), AI_TIMEOUT_S)
+            ai, warn = await asyncio.wait_for(_ai_commentary(text.ai_digest(found, ctx, body.symbol, rb), getattr(request.app.state, "http", None)), AI_TIMEOUT_S)
         except asyncio.TimeoutError:
             ai, warn = None, "The AI took too long, so this is the standard explanation."
         if ai:
@@ -100,5 +103,5 @@ async def chart_patterns(body: PatternsIn, request: Request):
             source = "ai"
         if warn:
             warnings.append(warn)
-    return {"symbol": body.symbol, "as_of": dates[-1], "patterns": found, "guide": guide, "commentary": commentary,
+    return {"symbol": body.symbol, "as_of": dates[-1], "patterns": found, "recent_break": rb, "guide": guide, "commentary": commentary,
             "source": source, "model": config.ica_model() if source == "ai" else None, "warnings": warnings}

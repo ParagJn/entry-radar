@@ -5,7 +5,7 @@ import type { ScreenerResult, ScreenerRow } from './types'
 const row = (o: Partial<ScreenerRow> = {}): ScreenerRow => ({
   symbol: 'RELIANCE.NS', name: 'Reliance Industries Limited', as_of: '2026-12-23', price: 1235.4, change_1d_pct: 0.5, change_5d_pct: -1.2, change_1m_pct: 3,
   change_3m_pct: 8, change_6m_pct: 12, rsi14: 56.3, from_52w_high_pct: -4.1, from_52w_low_pct: 30, vol_ratio: 1.4, vs_ma50_pct: 2, vs_ma200_pct: 5,
-  rs_score: 88, market_cap_cr: 1670000, stage: 'Markup', ...o,
+  rs_score: 88, market_cap_cr: 1670000, stage: 'Markup', sector: 'Oil Gas & Consumable Fuels', tv_symbol: 'NSE:RELIANCE', is_bank: false, ...o,
 })
 const result = (rows: ScreenerRow[]): ScreenerResult => ({
   title: 'Markup stocks with steady momentum', summary: '', spec: { universe: { kind: 'top', size: 100 }, conditions: [], sort: { metric: 'rs_score', dir: 'desc' }, limit: 50 },
@@ -86,5 +86,28 @@ describe('labels', () => {
     expect(UNIVERSE_LABEL({ kind: 'top', size: 500 })).toContain('500')
     expect(UNIVERSE_LABEL({ kind: 'list', symbols: ['A.NS', 'B.NS'] })).toBe('2 stocks from your list')
     expect(csvFileName(result([]), new Date('2026-12-23T10:00:00Z'))).toBe('screen-markup-stocks-with-steady-momentum-2026-12-23.csv')
+  })
+})
+
+import { INDEX_LABELS, safeFileStem } from './screener'
+
+describe('TradingView file names and labels', () => {
+  it('only ever produces letters, digits and dashes', () => {
+    const d = new Date('2026-12-29T10:00:00Z')
+    expect(safeFileStem('IT and banking, over 5,000 crore', d)).toBe('it-and-banking-over-5-000-crore-2026-12-29')
+    expect(safeFileStem('../../etc/passwd', d)).toBe('etc-passwd-2026-12-29')
+    expect(safeFileStem('', d)).toBe('watchlist-2026-12-29')
+    expect(safeFileStem('\u65e5\u672c\u8a9e "x"\r\n', d)).toBe('x-2026-12-29')
+    expect(safeFileStem('x'.repeat(100), d).length).toBeLessThanOrEqual(51)
+  })
+  it('names the official index lists', () => {
+    expect(UNIVERSE_LABEL({ kind: 'index', index: 'nifty500' })).toBe('NIFTY 500')
+    expect(UNIVERSE_LABEL({ kind: 'index', index: 'midcap150' })).toBe(INDEX_LABELS.midcap150)
+    expect(UNIVERSE_LABEL({ kind: 'index', index: 'unknown' })).toBe('unknown')
+  })
+  it('puts the TradingView name in the CSV so a list can be re-imported', () => {
+    const r = result([row()])
+    expect(toCsv(r).split('\r\n')[0].split(',')).toContain('tradingview')
+    expect(toCsv(r).split('\r\n')[1]).toContain('NSE:RELIANCE')
   })
 })

@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react'
 import { chartPatterns } from '../api'
 import { buildPatternOption, chartInputs, STATUS_TONE, windowStart, WINDOWS, type Window } from '../charts/patternModel'
 import { useLoad } from '../hooks'
-import { fmtDate, fmtPx } from '../lib'
-import type { AnalysisResult, ChartPattern, PatternGuideItem, PatternsResponse } from '../types'
+import { fmtDate, fmtPct, fmtPx } from '../lib'
+import type { AnalysisResult, ChartPattern, PatternGuideItem, PatternsResponse, RecentBreak } from '../types'
 import EChart from './EChart'
 import { InlineError } from './ui'
 
@@ -61,6 +61,11 @@ function levelLines(p: ChartPattern): string[] {
   return [`Neckline ${fmtPx(l.neckline)}`, `Peaks / lows ${fmtPx(l.peak)}`]
 }
 
+function breakLine(rb: RecentBreak): string {
+  const when = rb.sessions_ago <= 0 ? 'today' : rb.sessions_ago === 1 ? '1 session ago' : `${rb.sessions_ago} sessions ago`
+  return `Broke ${rb.direction === 'up' ? 'up' : 'down'} ${when}${rb.back_inside ? ', now back inside' : ''}. ${fmtPct(rb.move_since_pct)} since.`
+}
+
 function describe(p: ChartPattern): string {
   const what = p.family === 'trend' ? 'turning points' : 'swings'
   return `${p.touches} ${what} over ${p.sessions} sessions.`
@@ -71,10 +76,13 @@ function PatternsView({ analysis, data }: { analysis: AnalysisResult; data: Patt
   const [sel, setSel] = useState(0)
   const [win, setWin] = useState<Window>('6M')
   const inputs = useMemo(() => chartInputs(analysis), [analysis])
-  const pattern = data.patterns[sel] ?? null
+  const rb = data.recent_break ?? null
+  // The pattern that just broke is listed after the current ones, so it can be drawn and read like the others.
+  const items: ChartPattern[] = rb ? [...data.patterns, rb.pattern] : data.patterns
+  const pattern = items[sel] ?? null
   const start = windowStart(inputs.dates, win, pattern)
   const option = useMemo(() => buildPatternOption({ ...inputs, pattern, start }), [inputs, pattern, start])
-  const shown = new Set(data.patterns.map((p) => p.id))
+  const shown = new Set(items.map((p) => p.id))
   const c = data.commentary
   const last = analysis.series[analysis.series.length - 1]
   const prev = analysis.series[analysis.series.length - 2]
@@ -113,18 +121,18 @@ function PatternsView({ analysis, data }: { analysis: AnalysisResult; data: Patt
           </section>
 
           <section className="pat-list" aria-label="Detected patterns">
-            <h3>Patterns <span className="pat-count">{data.patterns.length}</span></h3>
-            {data.patterns.length === 0 ? (
+            <h3>Patterns <span className="pat-count">{items.length}</span></h3>
+            {items.length === 0 ? (
               <p className="muted pat-empty">Nothing clear shows right now. That is normal, and the view updates each time you analyse.</p>
             ) : (
               <ul>
-                {data.patterns.map((p, i) => (
+                {items.map((p, i) => (
                   <li key={`${p.id}-${i}`}>
                     <button type="button" className={`pat-item${i === sel ? ' on' : ''}`} aria-pressed={i === sel} onClick={() => setSel(i)}>
                       <PatternDiagram id={p.id} size="sm" />
                       <span className="pat-item-main">
                         <span className="pat-item-head"><b>{p.name}</b><StatusChip p={p} /></span>
-                        <span className="muted tiny">{describe(p)}</span>
+                        <span className="muted tiny">{rb && p === rb.pattern ? breakLine(rb) : describe(p)}</span>
                         <span className="pat-levels tiny">{levelLines(p).map((t) => <span key={t}>{t}</span>)}</span>
                       </span>
                     </button>
@@ -206,7 +214,7 @@ function PatternsLoader({ analysis, narrate }: { analysis: AnalysisResult; narra
       )}
       {data && (
         <div className={load.loading ? 'is-stale' : undefined}>
-          <PatternsView key={`${data.symbol}|${data.as_of}|${data.patterns.map((p) => p.id).join(',')}`} analysis={analysis} data={data} />
+          <PatternsView key={`${data.symbol}|${data.as_of}|${data.patterns.map((p) => p.id).join(',')}|${data.recent_break?.id ?? ''}`} analysis={analysis} data={data} />
         </div>
       )}
     </section>

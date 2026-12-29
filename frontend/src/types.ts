@@ -571,10 +571,27 @@ export interface PatternGuideItem {
   change: string
 }
 export interface PatternCommentary { headline: string; body: string; watch: string[]; caveat: string }
+/** A pattern that was forming a few sessions ago and has since closed beyond one of its lines. */
+export interface RecentBreak {
+  id: string
+  name: string
+  family: 'trend' | 'reversal'
+  direction: 'up' | 'down'
+  break_date: string
+  level: number
+  level_now: number
+  close_at_break: number
+  sessions_ago: number
+  move_since_pct: number
+  back_inside: boolean
+  pattern_sessions: number
+  pattern: ChartPattern
+}
 export interface PatternsResponse {
   symbol: string | null
   as_of: string
   patterns: ChartPattern[]
+  recent_break?: RecentBreak | null
   guide: PatternGuideItem[]
   commentary: PatternCommentary
   source: 'ai' | 'template'
@@ -583,10 +600,10 @@ export interface PatternsResponse {
 }
 
 // ---------- screener ----------
-export interface ScreenerMetric { id: string; label: string; kind: 'number' | 'stage'; unit: string; meaning: string }
+export interface ScreenerMetric { id: string; label: string; kind: 'number' | 'stage' | 'sector'; unit: string; meaning: string }
 export interface ScreenerCondition { metric: string; op: string; value: number | number[] | string | string[] }
 export interface ScreenerSpec {
-  universe: { kind: 'top'; size: number } | { kind: 'list'; symbols: string[] }
+  universe: { kind: 'top'; size: number } | { kind: 'index'; index: string } | { kind: 'list'; symbols: string[] }
   conditions: ScreenerCondition[]
   sort: { metric: string; dir: 'asc' | 'desc' }
   limit: number
@@ -610,6 +627,9 @@ export interface ScreenerRow {
   rs_score: number | null
   market_cap_cr: number | null
   stage: string | null
+  sector: string | null
+  tv_symbol: string | null
+  is_bank: boolean
 }
 export interface ScreenerInterpretation {
   title: string
@@ -619,11 +639,33 @@ export interface ScreenerInterpretation {
   unsupported: string[]
   source: 'ai' | 'manual'
 }
+export interface UniverseNote { label: string; source: string; fetched_on: string | null; stale: boolean }
 export interface ScreenerResult extends ScreenerInterpretation {
+  run_id?: string | null
+  prices_used?: boolean
+  universe_note?: UniverseNote
+  notes?: string[]
   matched: number
   screened: number
   requested: number
   as_of: string | null
   rows: ScreenerRow[]
 }
-export interface ScreenerInfo { metrics: ScreenerMetric[]; examples: string[]; ai: boolean; universe_sizes: number[]; stages: string[] }
+export interface ScreenerInfo { metrics: ScreenerMetric[]; examples: string[]; ai: boolean; universe_sizes: number[]; stages: string[]; sectors?: string[]; indexes?: { id: string; label: string }[] }
+
+/** One row of the saved-screens list. */
+export interface SavedScreen {
+  id: string
+  prompt: string | null
+  title: string
+  source: 'ai' | 'manual'
+  universe_label: string
+  matched: number
+  screened: number
+  requested: number
+  n_symbols: number
+  prices_used: boolean
+  as_of: string | null
+  created_at: string
+}
+export interface SavedScreenFull extends SavedScreen { response: ScreenerResult }

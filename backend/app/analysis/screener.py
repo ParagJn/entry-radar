@@ -6,6 +6,7 @@ rule is checked here before anything runs. Everything a stock is judged on is co
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,10 +15,21 @@ import pandas as pd
 MIN_BARS = 60            # fewer daily bars than this and a stock is skipped
 STAGES = ("Markup", "Accumulation", "Distribution", "Markdown")
 UNIVERSE_SIZES = (50, 100, 250, 500)
-DEFAULT_UNIVERSE = 250
+DEFAULT_INDEX = "nifty500"
 MAX_CONDITIONS = 8
-MAX_LIMIT = 200
-DEFAULT_LIMIT = 50
+MAX_LIMIT = 500
+DEFAULT_LIMIT = 100
+MAX_TV_SYMBOLS = 1000
+
+#: NSE's own industry names (the Industry column of its index files), plus "Banks", which NSE files under Financial Services
+#: and Yahoo tags separately.
+SECTORS = (
+    "Automobile and Auto Components", "Capital Goods", "Chemicals", "Construction", "Construction Materials", "Consumer Durables",
+    "Consumer Services", "Diversified", "Fast Moving Consumer Goods", "Financial Services", "Forest Materials", "Healthcare",
+    "Information Technology", "Media Entertainment & Publication", "Metals & Mining", "Oil Gas & Consumable Fuels", "Power", "Realty",
+    "Services", "Telecommunication", "Textiles", "Utilities", "Banks",
+)
+_SECTOR_BY_LOWER = {x.lower(): x for x in SECTORS}
 
 
 @dataclass(frozen=True)
@@ -45,12 +57,16 @@ METRICS: dict[str, Metric] = {m.id: m for m in [
     Metric("vs_ma50_pct", "Vs 50-day average", "number", "%", "How far the close is above (+) or below (-) its 50-day average price.", -100, 1000),
     Metric("vs_ma200_pct", "Vs 200-day average", "number", "%", "How far the close is above (+) or below (-) its 200-day average price.", -100, 1000),
     Metric("rs_score", "Relative strength", "number", "", "Where the stock's 3-month gain ranks among the stocks screened, 1 to 100. 100 = strongest of the group.", 0, 100),
-    Metric("market_cap_cr", "Market cap", "number", "Cr", "Company value in crore rupees.", 0, 1e8),
+    Metric("market_cap_cr", "Market cap", "number", "Cr", "Company value in crore rupees (1 lakh crore = 100000).", 0, 1e8),
+    Metric("sector", "Sector", "sector", "", "NSE's industry for the company, for example Information Technology or Healthcare. 'Banks' picks out banks, "
+           "which NSE files under Financial Services.", 0, 0),
     Metric("stage", "Market stage", "stage", "", "Markup: price above its 50-day and 200-day averages, with the 50 above the 200. Markdown: the reverse. "
            "Accumulation: price back above the 50-day but the 50 is still under the 200. Distribution: price dipped under the 50-day while the 50 is still above the 200. "
            "A simplified rule of thumb, not an official definition.", 0, 0),
 ]}
 
+#: Everything except these needs daily prices. A screen that only uses these can skip the price download.
+NO_PRICE_METRICS = frozenset({"market_cap_cr", "sector"})
 NUMBER_OPS = ("gt", "gte", "lt", "lte", "between")
 STAGE_OPS = ("eq", "in")
 OP_WORDS = {"gt": "above", "gte": "at least", "lt": "below", "lte": "at most", "between": "between", "eq": "is", "in": "is one of"}
@@ -154,6 +170,17 @@ def clean_condition(c: object) -> dict:
     m = METRICS.get(mid) if isinstance(mid, str) else None
     if m is None:
         raise SpecError(f"I do not have a metric called '{mid}'.")
+    if m.kind == "sector":
+        if op not in STAGE_OPS:
+            raise SpecError("Sector can only be matched with 'is' or 'is one of'.")
+        raw = c.get("value")
+        vals = raw if isinstance(raw, list) else [raw]
+        canon = [_SECTOR_BY_LOWER.get(str(x).strip().lower()) for x in vals]
+        if not vals or any(v is None for v in canon):
+            bad = next(str(x) for x, v in zip(vals, canon) if v is None) if vals else ""
+            raise SpecError(f"I do not have a sector called '{bad}'. Sectors are NSE's own: " + ", ".join(SECTORS) + ".")
+        canon = list(dict.fromkeys(canon))
+        return {"metric": mid, "op": "eq" if len(canon) == 1 else "in", "value": canon[0] if len(canon) == 1 else canon}
     if m.kind == "stage":
         if op not in STAGE_OPS:
             raise SpecError("Market stage can only be matched with 'is' or 'is one of'.")
@@ -196,20 +223,46 @@ def clean_spec(spec: object) -> dict:
     u = spec.get("universe") if isinstance(spec.get("universe"), dict) else {}
     syms = u.get("symbols")
     if syms is not None:
-        if not isinstance(syms, list) or not 1 <= len(syms) <= 500 or not all(isinstance(s, str) for s in syms):
+        if not isinstance(syms, list) or not 1 <= len(syms) <= 500 or not all(isinstance(x, str) for x in syms):
             raise SpecError("A pasted list should have between 1 and 500 tickers.")
-        universe: dict = {"kind": "list", "symbols": [s for s in syms]}
-    else:
-        size = u.get("size", DEFAULT_UNIVERSE)
+        universe: dict = {"kind": "list", "symbols": [x for x in syms]}
+    elif u.get("size") is not None and u.get("index") is None:
+        size = u.get("size")
         if isinstance(size, bool) or not isinstance(size, int) or size not in UNIVERSE_SIZES:
-            size = DEFAULT_UNIVERSE
+            size = 250
         universe = {"kind": "top", "size": size}
-    s = spec.get("sort") if isinstance(spec.get("sort"), dict) else {}
-    sm = s.get("metric") if s.get("metric") in METRICS and METRICS[s.get("metric")].kind == "number" else "rs_score"
-    direction = "asc" if s.get("dir") == "asc" else "desc"
+    else:
+        from ..data.nse_lists import INDEX_FILES  # local import: keeps this module free of network code
+
+        idx = u.get("index") if u.get("index") in INDEX_FILES else DEFAULT_INDEX
+        universe = {"kind": "index", "index": idx}
+    needs_prices = any(c["metric"] not in NO_PRICE_METRICS for c in out_conds)
+    s_in = spec.get("sort") if isinstance(spec.get("sort"), dict) else {}
+    sm = s_in.get("metric")
+    if not (sm in METRICS and METRICS[sm].kind == "number"):
+        sm = "rs_score" if needs_prices else "market_cap_cr"
+    direction = "asc" if s_in.get("dir") == "asc" else "desc"
     limit = spec.get("limit", DEFAULT_LIMIT)
     limit = limit if isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= MAX_LIMIT else DEFAULT_LIMIT
     return {"universe": universe, "conditions": out_conds, "sort": {"metric": sm, "dir": direction}, "limit": limit}
+
+
+def needs_prices(spec: dict) -> bool:
+    """Does this screen need daily prices (RSI, changes, volume, stage...)? If not, the slow price download is skipped."""
+    return any(c["metric"] not in NO_PRICE_METRICS for c in spec["conditions"]) or spec["sort"]["metric"] not in NO_PRICE_METRICS
+
+
+def tv_symbol(code: str) -> str | None:
+    """TradingView's name for an NSE stock: NSE: plus the code, with & and - written as _ (M&M -> NSE:M_M). None if not an NSE code."""
+    c = (code or "").strip().upper()
+    return "NSE:" + re.sub(r"[&-]", "_", c) if re.match(r"^[A-Z0-9][A-Z0-9&-]{0,19}$", c) else None
+
+
+def tradingview_text(symbols: list[str]) -> str:
+    """The import file: one symbol per line, no header, no blank lines, no duplicates, newline at the end."""
+    seen: set[str] = set()
+    out = [x for x in symbols if x and not (x in seen or seen.add(x))]
+    return "".join(x + "\n" for x in out)
 
 
 def describe_condition(c: dict) -> str:
@@ -221,7 +274,7 @@ def describe_condition(c: dict) -> str:
     def f(x: float) -> str:
         return f"{pre}{x:,.2f}".rstrip("0").rstrip(".") + u + post
 
-    if m.kind == "stage":
+    if m.kind in ("stage", "sector"):
         v = c["value"]
         return f"{m.label} is " + (v if isinstance(v, str) else " or ".join(v))
     if c["op"] == "between":
@@ -231,6 +284,10 @@ def describe_condition(c: dict) -> str:
 
 # ----------------------------------------------------------------------------- the filter
 def matches(row: dict, c: dict) -> bool:
+    if c["metric"] == "sector":
+        tags = row.get("sector_tags") or ()
+        want = c["value"] if isinstance(c["value"], list) else [c["value"]]
+        return any(w in tags for w in want)
     v = row.get(c["metric"])
     if v is None:
         return False
@@ -259,15 +316,18 @@ def run_screen(rows: list[dict], spec: dict) -> dict:
     missing = [r for r in hit if r.get(sm) is None]
     have.sort(key=lambda r: (r[sm], r["symbol"]), reverse=rev)
     ordered = have + missing
-    return {"matched": len(hit), "screened": len(rows), "rows": ordered[: spec["limit"]]}
+    return {"matched": len(hit), "screened": len(rows), "rows": ordered[: spec["limit"]], "all": ordered}
 
 
 def row_out(r: dict) -> dict:
     """The JSON-safe, rounded form of a result row."""
-    out = {"symbol": r["symbol"], "name": r.get("name") or "", "as_of": r.get("as_of")}
+    out = {"symbol": r["symbol"], "name": r.get("name") or "", "as_of": r.get("as_of"), "tv_symbol": r.get("tv_symbol"),
+           "is_bank": bool(r.get("is_bank"))}
     for mid, m in METRICS.items():
         v = r.get(mid)
-        if m.kind == "stage":
+        if m.kind == "sector":
+            out[mid] = v if isinstance(v, str) else None
+        elif m.kind == "stage":
             out[mid] = v
         else:
             out[mid] = None if v is None or not math.isfinite(float(v)) else round(float(v), 2 if mid != "market_cap_cr" else 0)
@@ -278,5 +338,16 @@ def catalogue() -> list[dict]:
     return [{"id": m.id, "label": m.label, "kind": m.kind, "unit": m.unit, "meaning": m.meaning} for m in METRICS.values()]
 
 
-__all__ = ["METRICS", "STAGES", "SpecError", "clean_spec", "compute_metrics", "add_relative_strength", "run_screen", "describe_condition",
+def missing_counts(rows: list[dict], spec: dict) -> dict[str, int]:
+    """For each metric a rule uses: how many screened stocks had no value for it (and so could never match that rule)."""
+    out: dict[str, int] = {}
+    for mid in dict.fromkeys(c["metric"] for c in spec["conditions"]):
+        key = "sector_tags" if mid == "sector" else mid
+        n = sum(1 for r in rows if not r.get(key) and r.get(key) != 0)
+        if n:
+            out[mid] = n
+    return out
+
+
+__all__ = ["METRICS", "STAGES", "SECTORS", "SpecError", "needs_prices", "tv_symbol", "tradingview_text", "missing_counts", "clean_spec", "compute_metrics", "add_relative_strength", "run_screen", "describe_condition",
            "row_out", "catalogue", "rsi", "stage_of", "np"]

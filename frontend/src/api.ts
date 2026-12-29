@@ -6,7 +6,7 @@ import type {
 } from './live/types'
 import type {
   AnalysisResult, AnalysisSummary, AnalyzeForm, CloseTradeBody, CoachKind, CoachResponse, HealthInfo, LabRequest, LabResult, NewTradeBody,
-  PatchTradeBody, PracticeTrade, ResolveInfo, TradeStatus, TradeSummary, WatchlistItem, WatchlistRefreshResult, HourlyResult, PatternsResponse, ScreenerInfo, ScreenerInterpretation, ScreenerResult, ScreenerSpec,
+  PatchTradeBody, PracticeTrade, ResolveInfo, TradeStatus, TradeSummary, WatchlistItem, WatchlistRefreshResult, HourlyResult, PatternsResponse, ScreenerInfo, ScreenerInterpretation, ScreenerResult, ScreenerSpec, SavedScreen, SavedScreenFull,
 } from './types'
 
 export class ApiError extends Error {
@@ -252,6 +252,34 @@ export async function screenerInterpret(question: string, signal?: AbortSignal):
   return handle<ScreenerInterpretation>(await request('/api/screener/interpret', jsonInit('POST', { question }, signal)))
 }
 /** Run rules (as read, or edited) over Yahoo prices. */
-export async function screenerRun(spec: ScreenerSpec, signal?: AbortSignal): Promise<ScreenerResult> {
-  return handle<ScreenerResult>(await request('/api/screener/run', jsonInit('POST', { spec }, signal)))
+export async function screenerRun(spec: ScreenerSpec, signal?: AbortSignal, prompt?: string | null, meta?: { title?: string; source?: 'ai' | 'manual' }): Promise<ScreenerResult> {
+  return handle<ScreenerResult>(await request('/api/screener/run', jsonInit('POST', { spec, prompt: prompt || null, title: meta?.title || null, source: meta?.source ?? 'manual' }, signal)))
+}
+
+/** The TradingView import file for a screen: the server re-runs the rules and returns only the symbols that matched. */
+export async function screenerTradingView(spec: ScreenerSpec, name: string, signal?: AbortSignal): Promise<{ text: string; count: number; fileName: string }> {
+  const res = await request('/api/screener/tradingview', jsonInit('POST', { spec, name }, signal))
+  if (!res.ok) await handle<never>(res)
+  const cd = res.headers.get('Content-Disposition') ?? ''
+  const m = /filename="([a-z0-9-]+\.txt)"/.exec(cd)
+  return { text: await res.text(), count: Number(res.headers.get('X-Symbol-Count') ?? 0), fileName: m ? m[1] : 'watchlist.txt' }
+}
+
+// ---------- saved screens ----------
+export async function listScreens(limit = 30, signal?: AbortSignal): Promise<SavedScreen[]> {
+  return (await handle<{ items: SavedScreen[] }>(await request(`/api/screener/history?limit=${limit}`, { signal }))).items
+}
+export async function getScreen(id: string): Promise<SavedScreenFull> {
+  return handle<SavedScreenFull>(await request(`/api/screener/history/${encodeURIComponent(id)}`))
+}
+export async function deleteScreen(id: string): Promise<void> {
+  await handleEmpty(await request(`/api/screener/history/${encodeURIComponent(id)}`, { method: 'DELETE' }))
+}
+/** The TradingView file for a saved screen, from the symbols saved with it. Nothing is fetched. */
+export async function savedScreenTradingView(id: string): Promise<{ text: string; count: number; fileName: string }> {
+  const res = await request(`/api/screener/history/${encodeURIComponent(id)}/tradingview`)
+  if (!res.ok) await handle<never>(res)
+  const cd = res.headers.get('Content-Disposition') ?? ''
+  const m = /filename="([a-z0-9-]+\.txt)"/.exec(cd)
+  return { text: await res.text(), count: Number(res.headers.get('X-Symbol-Count') ?? 0), fileName: m ? m[1] : 'watchlist.txt' }
 }

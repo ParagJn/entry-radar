@@ -215,3 +215,104 @@ def test_a_reversal_pattern_that_price_has_long_left_behind_is_dropped():
     assert any(p["id"] == "double_top" for p in P.detect(dates(len(topb)), topb))
     fell = np.concatenate([topb, np.linspace(96, 60, 12)])
     assert not any(p["id"] == "double_top" for p in P.detect(dates(len(fell)), fell))
+
+
+# ---- patterns that just ended in a break ---------------------------------------------------------------
+def _then(close, tail):
+    return np.concatenate([close, np.asarray(tail, float)])
+
+
+def _chan():
+    return zig(SHAPES["Rising channel"], per=8)     # steady climb, last close about 125
+
+
+UP = [128, 134, 136, 137, 138, 138.5, 139, 139.5, 140, 140.5, 141, 141.5]      # jumps out of the top and stays out
+DOWN = [108, 102, 100, 99, 98.5, 98, 98.5, 98, 97.5, 97, 97.5, 97]            # falls out of the bottom and stays out
+
+
+def test_a_pattern_that_broke_up_recently_is_reported():
+    c = _then(_chan(), UP)
+    d = dates(len(c))
+    assert P.detect(d, c) == []                                           # nothing current: this is the "no pattern" case
+    rb = P.recent_break(d, c)
+    assert rb and rb["id"] == "rising_channel" and rb["direction"] == "up" and rb["back_inside"] is False
+    assert rb["close_at_break"] > rb["level"] and rb["sessions_ago"] == len(c) - 1 - d.index(rb["break_date"])
+    assert rb["move_since_pct"] == pytest.approx((c[-1] / rb["close_at_break"] - 1) * 100, abs=0.06)
+    assert rb["pattern"]["status"] == "broke_up" and rb["pattern"]["markers"][-1]["label"] == "Break"
+    assert rb["pattern"]["lines"][0]["end"]["date"] == d[-1]                # the lines run on to today
+    lv, up = rb["pattern"]["levels"], next(l for l in rb["pattern"]["lines"] if l["role"] == "upper")
+    assert lv["upper_now"] == up["end"]["price"] == rb["level_now"]         # the list quotes the same level the chart draws
+    json.dumps(rb)
+
+
+def test_a_break_down_is_reported_as_down():
+    c = _then(_chan(), DOWN)
+    rb = P.recent_break(dates(len(c)), c)
+    assert rb and rb["direction"] == "down" and rb["pattern"]["status"] == "broke_down" and rb["move_since_pct"] < 0
+
+
+def test_a_break_that_price_has_since_reversed_is_flagged_back_inside():
+    c = _then(_chan(), UP)
+    d = dates(len(c))
+    rb = P.recent_break(d, c)
+    # take the same break and judge it against a last close that is back under the line
+    back = _then(_chan(), [128, 134, 136, 137, 138, 138.5, 139, 139.5, 140, 140.5, 141, 141.5])
+    assert rb["back_inside"] == (back[-1] < rb["level_now"])
+    low = T.template_commentary([], T.market_context(d, c), {**rb, "back_inside": True})
+    assert "slipped back" in low["headline"] and "not held" in low["body"]
+
+
+def test_no_break_when_the_pattern_is_still_forming_or_there_never_was_one():
+    assert P.recent_break(dates(len(_chan())), _chan()) is None
+    asc = zig(SHAPES["Ascending triangle"])
+    assert P.recent_break(dates(len(asc)), asc) is None               # a live pattern with a wobble is not a break
+    rng = np.random.default_rng(3)
+    trend = 100 * np.cumprod(1 + np.full(200, 0.004) + rng.normal(0, 0.003, 200))
+    assert P.recent_break(dates(200), trend) is None
+    assert P.recent_break(dates(20), np.linspace(10, 20, 20)) is None
+
+
+def test_an_old_break_is_not_news():
+    c = _then(_chan(), UP + [141.5 + 0.05 * i for i in range(60)])
+    assert P.recent_break(dates(len(c)), c) is None
+
+
+def test_recent_break_uses_only_the_given_bars_and_survives_bad_input():
+    c = _then(_chan(), UP)
+    d = dates(len(c))
+    assert P.recent_break(d, c) == P.recent_break(d, c.copy())
+    assert P.recent_break(d[:-1], c) is None                           # length mismatch
+    assert P.recent_break(d, np.where(np.arange(len(c)) == 5, np.nan, c)) is None
+    assert P.recent_break(["2026-01-01"] * len(c), c) is None          # duplicate dates
+
+
+def test_break_commentary_describes_the_break_and_never_advises():
+    c = _then(_chan(), UP)
+    d = dates(len(c))
+    rb = P.recent_break(d, c)
+    out = T.template_commentary([], T.market_context(d, c), rb)
+    assert "broke upward" in out["headline"] and "rising channel" in out["body"].lower() and len(out["watch"]) == 2
+    assert f"{rb['close_at_break']:,.2f}" in out["body"] or f"{rb['close_at_break']:,.0f}" in out["body"]
+    for w in T.BANNED:
+        assert w not in (out["body"] + out["headline"]).lower()
+    down = T.template_commentary([], T.market_context(d, c), {**rb, "direction": "down"})
+    assert "broke downward" in down["headline"] and "below" in down["body"]
+
+
+def test_endpoint_includes_the_recent_break(client):
+    j = client.post("/api/patterns", json=body_for(_then(_chan(), UP))).json()
+    assert j["patterns"] == [] and j["recent_break"]["id"] == "rising_channel" and "broke upward" in j["commentary"]["headline"]
+    cur = client.post("/api/patterns", json=body_for(zig(SHAPES["Ascending triangle"]))).json()
+    assert cur["recent_break"] is None and cur["patterns"][0]["id"] == "ascending_triangle"
+
+
+def test_ai_may_quote_the_break_numbers_but_not_invent_others(configured):
+    c = _then(_chan(), UP)
+    rb = P.recent_break(dates(len(c)), c)
+    good = {"headline": "Channel broke upward", "body": f"The price closed at {rb['close_at_break']} and has moved {rb['move_since_pct']}% since.",
+            "watch": [f"A close below {rb['level_now']} puts it back inside."]}
+    ok = with_gateway(lambda req: httpx.Response(200, json=reply(good))).post("/api/patterns", json=body_for(c, narrate=True)).json()
+    assert ok["source"] == "ai" and ok["recent_break"]["id"] == "rising_channel"
+    bad = {**good, "body": "The price closed at 4321.5 after the break."}
+    no = with_gateway(lambda req: httpx.Response(200, json=reply(bad))).post("/api/patterns", json=body_for(c, narrate=True)).json()
+    assert no["source"] == "template" and "4321" not in json.dumps(no["commentary"])

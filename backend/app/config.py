@@ -35,6 +35,7 @@ def ica_configured() -> bool:
 
 # --- Database (see DATABASE.md) -------------------------------------------------------------
 DEFAULT_HISTORY_LIMIT = 50
+DEFAULT_SCREEN_HISTORY_LIMIT = 50
 
 
 def default_database_url() -> str:
@@ -55,3 +56,11 @@ def history_limit() -> int:
         return max(1, int(env("HISTORY_LIMIT", str(DEFAULT_HISTORY_LIMIT))))
     except ValueError:
         return DEFAULT_HISTORY_LIMIT
+
+
+def screen_history_limit() -> int:
+    """How many saved screens to keep per owner (oldest are removed)."""
+    try:
+        return max(1, int(env("SCREEN_HISTORY_LIMIT", str(DEFAULT_SCREEN_HISTORY_LIMIT))))
+    except ValueError:
+        return DEFAULT_SCREEN_HISTORY_LIMIT

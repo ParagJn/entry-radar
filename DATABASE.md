@@ -13,6 +13,7 @@ Scope: analysis **history**, **watchlist**, **practice journal** (paper trades).
 | `DATABASE_URL` | blank = `sqlite:///<project>/data/entry_radar.db` | Any SQLAlchemy URL. `postgres://` and `postgresql://` are rewritten to `postgresql+psycopg://`. |
 | `DB_AUTO_MIGRATE` | `true` | Run `alembic upgrade head` at app start. Set `false` on Vercel and run `python -m app.db upgrade` as a deploy step (never migrate on a serverless cold start). |
 | `HISTORY_LIMIT` | `50` | Max saved analyses per owner (oldest pruned, except ones an open practice trade points at). |
+| `SCREEN_HISTORY_LIMIT` | `50` | Max saved screens per owner on the Screener tab (oldest pruned). |
 `data/` is gitignored. `.env.example` documents all three.
 
 ## Portability rules (tests enforce them)
@@ -50,6 +51,27 @@ Indexes: `(owner_id, created_at)`, `(owner_id, symbol, created_at)`.
 | analysis_id | String(36) PK, FK -> analyses.id **ON DELETE CASCADE** |
 | schema_version | Integer NOT NULL (starts at 1; bump when the result shape changes so old rows can be handled) |
 | result | JSON/JSONB NOT NULL (the full `AnalysisResult`) |
+
+`screen_runs` (one row per saved Screener run, light columns for the list; migration 0003)
+| column | type | notes |
+|---|---|---|
+| id | String(36) PK | uuid4 |
+| owner_id | String(64) NOT NULL | |
+| prompt | Text NULL | what was typed (max 500 chars); NULL for a screen built by hand |
+| title | String(80) NOT NULL | the AI's short title, or "Your screen" |
+| source | String(8) NOT NULL | check in (`ai`,`manual`) |
+| universe_label | String(80) NOT NULL | for example "NIFTY 500" |
+| matched, screened, requested, n_symbols | Integer NOT NULL | n_symbols = how many TradingView symbols were saved |
+| prices_used | Boolean NOT NULL | false for sector / market-cap only screens |
+| as_of | Date NULL | latest price date, when prices were used |
+| created_at | DateTime(tz) NOT NULL | |
+Index: `(owner_id, created_at)`.
+
+`screen_run_payloads` (the full response, 1:1)
+| run_id | String(36) PK, FK -> screen_runs.id **ON DELETE CASCADE** |
+| schema_version | Integer NOT NULL |
+| response | JSON/JSONB NOT NULL | exactly what the page was shown: rules, chips, summary, table rows, notes, source line |
+| tv_symbols | JSON/JSONB NOT NULL | every matched `NSE:SYMBOL` (not just the rows shown), so the TradingView file can be re-made without fetching anything |
 
 `watchlist_items`
 | id | String(36) PK |
@@ -96,6 +118,7 @@ backend/alembic.ini, backend/alembic/env.py, backend/alembic/versions/0001_initi
 **History**
 - `GET /api/analyses?symbol=&limit=30` (limit 1..100) -> `{ "items": [AnalysisSummary] }`, newest first.
 - `GET /api/analyses/{id}` -> the stored `AnalysisResult` plus `analysis_id`. 404 if missing or another owner's.
+- `GET /api/screener/history?limit=30`, `GET /api/screener/history/{id}`, `GET /api/screener/history/{id}/tradingview`, `DELETE /api/screener/history/{id}` -> saved Screener runs (see `screen_runs`). Opening or re-downloading a saved run fetches nothing.
 - `DELETE /api/analyses/{id}` -> 204. (Trades that referenced it keep their `setup` snapshot; `analysis_id` becomes null.)
 `AnalysisSummary` = the light columns of `analyses` (id, symbol, source, range_start, range_end, n_days, last_close, stance, state, risk_score, risk_label, has_delivery, has_deals, narrated, created_at).
 

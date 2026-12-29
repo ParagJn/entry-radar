@@ -16,6 +16,7 @@ metadata = sa.MetaData(naming_convention=NAMING_CONVENTION)
 JSONType = sa.JSON().with_variant(JSONB(), "postgresql")
 
 SOURCES = ("yahoo", "csv")
+SCREEN_SOURCES = ("ai", "manual")
 TRADE_STATUSES = ("open", "closed")
 EXIT_REASONS = ("target", "stop", "trail", "time", "manual")
 
@@ -181,4 +182,35 @@ tax_carry_forward = sa.Table(
     sa.CheckConstraint("stcl_paise >= 0", name="stcl_non_negative"),
     sa.CheckConstraint("ltcl_paise >= 0", name="ltcl_non_negative"),
     sa.UniqueConstraint("owner_id", "fy", name="uq_tax_carry_forward_owner_fy"),
+)
+
+
+# --- saved screens (the Screener tab's history): one light row for the list, the full response in its own table ----
+screen_runs = sa.Table(
+    "screen_runs",
+    metadata,
+    sa.Column("id", sa.String(36), primary_key=True),
+    sa.Column("owner_id", sa.String(64), nullable=False),
+    sa.Column("prompt", sa.Text, nullable=True),
+    sa.Column("title", sa.String(80), nullable=False),
+    sa.Column("source", sa.String(8), nullable=False),
+    sa.Column("universe_label", sa.String(80), nullable=False),
+    sa.Column("matched", sa.Integer, nullable=False),
+    sa.Column("screened", sa.Integer, nullable=False),
+    sa.Column("requested", sa.Integer, nullable=False),
+    sa.Column("n_symbols", sa.Integer, nullable=False),
+    sa.Column("prices_used", sa.Boolean, nullable=False),
+    sa.Column("as_of", sa.Date, nullable=True),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.CheckConstraint(_in("source", SCREEN_SOURCES), name="source"),
+    sa.Index("ix_screen_runs_owner_created", "owner_id", "created_at"),
+)
+
+screen_run_payloads = sa.Table(
+    "screen_run_payloads",
+    metadata,
+    sa.Column("run_id", sa.String(36), sa.ForeignKey("screen_runs.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("schema_version", sa.Integer, nullable=False),
+    sa.Column("response", JSONType, nullable=False),
+    sa.Column("tv_symbols", JSONType, nullable=False),
 )

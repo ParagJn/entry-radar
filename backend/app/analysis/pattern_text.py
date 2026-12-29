@@ -162,9 +162,39 @@ def _watch(p: dict) -> list[str]:
     return out
 
 
-def template_commentary(patterns: list[dict], ctx: dict) -> dict:
+def _ago(n: int) -> str:
+    return "today" if n <= 0 else "1 session ago" if n == 1 else f"{n} sessions ago"
+
+
+def _break_commentary(rb: dict, ctx: dict) -> dict:
+    g = GUIDE[rb["id"]]
+    up = rb["direction"] == "up"
+    side = "above the top" if up else "below the bottom"
+    if rb["family"] != "trend":
+        side = "above the neckline" if up else "below the neckline"
+    head = f"{rb['name']} broke {'upward' if up else 'downward'}"
+    if rb["back_inside"]:
+        head = f"{rb['name']} broke {'up' if up else 'down'}, then slipped back"
+    body = (f"{_ago(rb['sessions_ago']).capitalize()}, the price closed at {_n(rb['close_at_break'])}, {side} of a {rb['name'].lower()} "
+            f"that had been forming for {rb['pattern_sessions']} sessions. The line it crossed was near {_n(rb['level'])} that day. "
+            f"Since that close the price has moved {rb['move_since_pct']:+.1f}%, and the latest close is {_n(ctx['last_close'])}. ")
+    if rb["back_inside"]:
+        body += f"It has since closed back inside the old pattern, so the break has not held so far. That line would sit near {_n(rb['level_now'])} today. "
+    else:
+        body += f"It is still outside the old pattern, which would put that line near {_n(rb['level_now'])} today. "
+    body += "Breaks like this often fail, and one that holds is not a promise of more. " + g["change"]
+    inside = "below" if up else "above"
+    outside = "above" if up else "below"
+    watch = [f"A daily close {inside} {_n(rb['level_now'])} would put the price back inside the old pattern.",
+             f"Staying {outside} {_n(rb['level_now'])} keeps the break intact."]
+    return {"headline": head, "body": body, "watch": watch, "caveat": LIMITS}
+
+
+def template_commentary(patterns: list[dict], ctx: dict, rb: dict | None = None) -> dict:
     """Deterministic commentary for the latest data. Works with no AI and no network."""
     last = ctx["last_close"]
+    if not patterns and rb:
+        return _break_commentary(rb, ctx)
     if not patterns:
         bits = []
         if ctx.get("change_20d_pct") is not None:
@@ -194,13 +224,17 @@ def template_commentary(patterns: list[dict], ctx: dict) -> dict:
     if len(patterns) > 1:
         others = ", ".join(f"{q['name'].lower()} ({q['status_label'].lower()})" for q in patterns[1:])
         body += f" The chart also shows: {others}."
+    if rb:
+        body += (f" Separately, a {rb['name'].lower()} broke {'up' if rb['direction'] == 'up' else 'down'} {_ago(rb['sessions_ago'])}"
+                 f" (the line it crossed was near {_n(rb['level'])}).")
     return {"headline": headline, "body": body, "watch": _watch(p), "caveat": LIMITS}
 
 
-def ai_digest(patterns: list[dict], ctx: dict, symbol: str | None) -> dict:
+def ai_digest(patterns: list[dict], ctx: dict, symbol: str | None, rb: dict | None = None) -> dict:
     """The only numbers the AI may quote."""
     return {
         "symbol": symbol, **ctx,
+        "recent_break": None if not rb else {k: rb[k] for k in ("name", "direction", "sessions_ago", "close_at_break", "level", "level_now", "move_since_pct", "back_inside", "pattern_sessions")},
         "patterns": [{"name": p["name"], "status": p["status_label"], "sessions": p["sessions"], "touches": p["touches"],
                       "family": p["family"], "levels": p["levels"]} for p in patterns],
         "guide": {p["id"]: {k: GUIDE[p["id"]][k] for k in ("shape", "reading", "change")} for p in patterns},
@@ -214,7 +248,7 @@ AI_SYSTEM = (
     "2. Describe what the chart looks like and what would change it. Never predict, never tell the reader to buy or sell, and never "
     "say a pattern 'will' play out. Say 'is traditionally read as' or 'often'.\n"
     "3. Plain English, short sentences, no jargon without a quick explanation.\n"
-    "4. If no pattern was detected, say honestly that nothing clear shows.\n"
+    "4. If no pattern was detected, say honestly that nothing clear shows. If recent_break is given, describe that break: when it happened, the level it crossed, and whether price is back inside (back_inside true) or still outside. A break is not a promise of more.\n"
     'Reply with JSON only: {"headline": "under 9 words", "body": "3 to 5 sentences", "watch": ["1 to 3 short points naming levels from the digest"]}.'
 )
 

@@ -15,7 +15,9 @@ export const COLUMNS: { id: keyof ScreenerRow; label: string; csv: string }[] = 
   { id: 'vs_ma200_pct', label: 'Vs 200-day', csv: 'vs_ma200_pct' },
   { id: 'rs_score', label: 'RS', csv: 'rs_score' },
   { id: 'stage', label: 'Stage', csv: 'stage' },
+  { id: 'sector', label: 'Sector', csv: 'sector' },
   { id: 'market_cap_cr', label: 'Mkt cap (Cr)', csv: 'market_cap_cr' },
+  { id: 'tv_symbol', label: 'TradingView', csv: 'tradingview' },
   { id: 'as_of', label: 'As of', csv: 'as_of' },
 ]
 
@@ -72,5 +74,28 @@ export function pastedSymbols(text: string, max = 500): string[] {
   return out
 }
 
+export const INDEX_LABELS: Record<string, string> = {
+  nifty50: 'NIFTY 50', nifty100: 'NIFTY 100', nifty200: 'NIFTY 200', nifty500: 'NIFTY 500', midcap150: 'NIFTY Midcap 150',
+  smallcap250: 'NIFTY Smallcap 250', totalmarket: 'NIFTY Total Market',
+}
+
 export const UNIVERSE_LABEL = (u: ScreenerSpec['universe']): string =>
-  u.kind === 'list' ? `${u.symbols.length} stocks from your list` : u.size >= 500 ? 'NSE 500 (largest by market cap)' : `${u.size} largest NSE stocks`
+  u.kind === 'list' ? `${u.symbols.length} stocks from your list` : u.kind === 'index' ? (INDEX_LABELS[u.index] ?? u.index) : `${u.size} largest NSE stocks`
+
+/** A file name that cannot hold anything but letters, digits and dashes. */
+export function safeFileStem(name: string, today: Date = new Date()): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'watchlist'
+  return `${slug}-${today.toISOString().slice(0, 10)}`
+}
+
+/** Hand text to the browser as a download. */
+export function saveTextFile(text: string, fileName: string, type = 'text/plain;charset=utf-8'): void {
+  const url = URL.createObjectURL(new Blob([text], { type }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

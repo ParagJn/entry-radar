@@ -1,5 +1,5 @@
 import * as echarts from 'echarts/core'
-import { BarChart, CandlestickChart, HeatmapChart, LineChart, ScatterChart } from 'echarts/charts'
+import { BarChart, CandlestickChart, CustomChart, HeatmapChart, LineChart, ScatterChart } from 'echarts/charts'
 import {
   AxisPointerComponent,
   DataZoomComponent,
@@ -15,6 +15,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 echarts.use([
   BarChart,
   CandlestickChart,
+  CustomChart,
   HeatmapChart,
   LineChart,
   ScatterChart,
