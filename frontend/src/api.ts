@@ -6,7 +6,7 @@ import type {
 } from './live/types'
 import type {
   AnalysisResult, AnalysisSummary, AnalyzeForm, CloseTradeBody, CoachKind, CoachResponse, HealthInfo, LabRequest, LabResult, NewTradeBody,
-  PatchTradeBody, PracticeTrade, ResolveInfo, TradeStatus, TradeSummary, WatchlistItem, WatchlistRefreshResult, HourlyResult,
+  PatchTradeBody, PracticeTrade, ResolveInfo, TradeStatus, TradeSummary, WatchlistItem, WatchlistRefreshResult, HourlyResult, PatternsResponse, ScreenerInfo, ScreenerInterpretation, ScreenerResult, ScreenerSpec,
 } from './types'
 
 export class ApiError extends Error {
@@ -217,3 +217,41 @@ export async function putCarryForward(fy: number, body: { stcl: number; ltcl: nu
 }
 /** The CSV lives behind a normal link so the browser downloads it with the server's file name. */
 export const liveCsvUrl = (fy: number): string => `/api/live/export.csv?fy=${fy}`
+
+// ---------- chart patterns ----------
+export const PATTERNS_TIMEOUT_MS = 60_000
+
+/** Stateless: sends the closing prices already on screen. Callers fall back to a plain message on any failure. */
+export async function chartPatterns(analysis: AnalysisResult, narrate: boolean, signal?: AbortSignal): Promise<PatternsResponse> {
+  const series = analysis.series.map((b) => ({ date: b.date, close: b.close }))
+  const inner = new AbortController()
+  const onAbort = () => inner.abort()
+  if (signal?.aborted) inner.abort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
+  let timedOut = false
+  const timer = setTimeout(() => { timedOut = true; inner.abort() }, PATTERNS_TIMEOUT_MS)
+  try {
+    return await handle<PatternsResponse>(await request('/api/patterns', jsonInit('POST', { symbol: analysis.meta.symbol, series, narrate }, inner.signal)))
+  } catch (e) {
+    if (timedOut && !signal?.aborted) throw new ApiError('The pattern view took too long to answer.', 0)
+    throw e
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+// ---------- screener ----------
+export const SCREENER_TIMEOUT_MS = 170_000
+
+export async function screenerInfo(signal?: AbortSignal): Promise<ScreenerInfo> {
+  return handle<ScreenerInfo>(await request('/api/screener/metrics', { signal }))
+}
+/** Sentence -> rules, nothing fetched yet. */
+export async function screenerInterpret(question: string, signal?: AbortSignal): Promise<ScreenerInterpretation> {
+  return handle<ScreenerInterpretation>(await request('/api/screener/interpret', jsonInit('POST', { question }, signal)))
+}
+/** Run rules (as read, or edited) over Yahoo prices. */
+export async function screenerRun(spec: ScreenerSpec, signal?: AbortSignal): Promise<ScreenerResult> {
+  return handle<ScreenerResult>(await request('/api/screener/run', jsonInit('POST', { spec }, signal)))
+}

@@ -4,6 +4,7 @@ import type { AnalysisResult, FlagType } from '../types'
 import { advance, clampIndex, dayReadout, fmtDate, fmtPx, replayStart, SPEEDS, STANCE_LABEL, STATE_LABEL, FLAG_META } from '../lib'
 import { baseOption, buildModel, buildSeries, CHART_H, FLAG_TYPES, type DynState } from '../charts/mainModel'
 import { StateChip, StanceChip } from './Chips'
+import BreakoutStrip from './BreakoutStrip'
 
 interface Props {
   result: AnalysisResult
@@ -21,8 +22,9 @@ export default function MainChart({ result }: Props) {
   const [showMA, setShowMA] = useState(true)
   const [showLevels, setShowLevels] = useState(true)
   const [showFlags, setShowFlags] = useState(true)
+  const [showBreakouts, setShowBreakouts] = useState(true)
   // Latest replay/toggle state, so it can be re-applied whenever the chart reapplies its base option.
-  const dynRef = useRef<Omit<DynState, 'span'>>({ reveal: null, showMA: true, showLevels: true, showFlags: true })
+  const dynRef = useRef<Omit<DynState, 'span'>>({ reveal: null, showMA: true, showLevels: true, showFlags: true, showBreakouts: true })
 
   // Static option: built once per dataset. Everything that changes is merged by series id.
   const option = useMemo(() => baseOption(model, () => revealRef.current), [model])
@@ -44,9 +46,9 @@ export default function MainChart({ result }: Props) {
   // Push dynamic state to the chart whenever it changes (integer index, toggles).
   useEffect(() => {
     revealRef.current = reveal
-    dynRef.current = { reveal, showMA, showLevels, showFlags }
+    dynRef.current = { reveal, showMA, showLevels, showFlags, showBreakouts }
     apply(dynRef.current)
-  }, [reveal, showMA, showLevels, showFlags, apply])
+  }, [reveal, showMA, showLevels, showFlags, showBreakouts, apply])
   // The chart calls this each time it (re)applies the base option, so toggles and replay survive it.
   const onApplied = useCallback(() => apply(dynRef.current), [apply])
 
@@ -140,6 +142,7 @@ export default function MainChart({ result }: Props) {
           <Toggle label="Moving averages" on={showMA} set={setShowMA} />
           <Toggle label="Levels" on={showLevels} set={setShowLevels} />
           <Toggle label="Flags" on={showFlags} set={setShowFlags} />
+          <Toggle label="Breakouts" on={showBreakouts} set={setShowBreakouts} />
         </div>
       </div>
 
@@ -158,7 +161,17 @@ export default function MainChart({ result }: Props) {
         <li><span className="swatch swatch-buy" aria-hidden />Buy zone</li>
         <li><span className="swatch swatch-sell" aria-hidden />Sell zone</li>
         <li><span className="swatch swatch-stop" aria-hidden />Stop</li>
+        {showBreakouts && (
+          <>
+            <li><span className="swatch swatch-range" aria-hidden />Range before a breakout</li>
+            <li><span className="bo-dot" style={{ background: '#16a34a' }} aria-hidden />Breakout held</li>
+            <li><span className="bo-dot" style={{ background: '#dc2626' }} aria-hidden />Breakout failed</li>
+            <li><span className="bo-dot" style={{ background: '#3a4fd7' }} aria-hidden />Too soon to tell</li>
+          </>
+        )}
       </ul>
+
+      {showBreakouts && <BreakoutStrip bars={model.bars} breakouts={model.breakouts} day={idx} />}
 
       <div className={`replay ${replaying ? 'is-on' : ''}`} role="group" aria-label="Replay controls">
         <div className="replay-controls">

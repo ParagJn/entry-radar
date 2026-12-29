@@ -16,6 +16,8 @@ import HistoryTab from './components/HistoryTab'
 import JournalTab from './components/JournalTab'
 import { useJournalMode } from './live/liveStore'
 import LabTab from './components/LabTab'
+import PatternsTab from './components/PatternsTab'
+import ScreenerTab from './components/ScreenerTab'
 import { CoachProvider, CoachScope } from './coach/CoachProvider'
 import CoachToggle from './coach/CoachToggle'
 import CoachSlot from './coach/CoachNote'
@@ -157,8 +159,22 @@ export default function App() {
         </div>
         <p className="tagline">Pattern analysis for high-risk entries</p>
       </header>
-      <Tabs active={tab} onChange={setTab} />
+      <Tabs active={tab} onChange={setTab} enabled={{ patterns: result != null }} />
       <main>
+        {tab === 'patterns' && (
+          <div role="tabpanel" id={panelDomId('patterns')} aria-labelledby={tabDomId('patterns')} className="tab-panel">
+            <ErrorBoundary label="Chart patterns" resetKey={result} detail="Something went wrong while showing the chart patterns. Please send this text so it can be fixed:">
+              <PatternsTab analysis={result} narrate={ica !== false} />
+            </ErrorBoundary>
+          </div>
+        )}
+        {tab === 'screener' && (
+          <div role="tabpanel" id={panelDomId('screener')} aria-labelledby={tabDomId('screener')} className="tab-panel">
+            <ErrorBoundary label="Screener" resetKey={tab} detail="Something went wrong while showing the screener. Please send this text so it can be fixed:">
+              <ScreenerTab onAnalyze={analyzeSymbol} />
+            </ErrorBoundary>
+          </div>
+        )}
         {tab === 'watchlist' && (
           <div role="tabpanel" id={panelDomId('watchlist')} aria-labelledby={tabDomId('watchlist')} className="tab-panel">
             <ErrorBoundary label="Watchlist" resetKey={tab} detail="Something went wrong while showing your watchlist. Please send this text so it can be fixed:">

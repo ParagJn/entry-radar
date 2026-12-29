@@ -538,3 +538,92 @@ export interface HourlyResult {
   message: string
   data: HourlySwing | null
 }
+
+// ---------- chart patterns ----------
+export type PatternStatus = 'forming' | 'broke_up' | 'broke_down' | 'confirmed'
+export interface PatternPoint { date: string; price: number }
+export interface PatternLine { role: string; label: string; start: PatternPoint; end: PatternPoint }
+export interface PatternMarker extends PatternPoint { label: string; kind: 'high' | 'low' }
+export interface ChartPattern {
+  id: string
+  name: string
+  status: PatternStatus
+  status_label: string
+  family: 'trend' | 'reversal'
+  band: boolean
+  converging: boolean
+  start_date: string
+  end_date: string
+  sessions: number
+  touches: number
+  lines: PatternLine[]
+  markers: PatternMarker[]
+  touch_points: PatternPoint[]
+  levels: Record<string, number>
+}
+export interface PatternGuideItem {
+  id: string
+  lean: 'up' | 'down' | 'either'
+  lean_label: string
+  headline: string
+  shape: string
+  reading: string
+  change: string
+}
+export interface PatternCommentary { headline: string; body: string; watch: string[]; caveat: string }
+export interface PatternsResponse {
+  symbol: string | null
+  as_of: string
+  patterns: ChartPattern[]
+  guide: PatternGuideItem[]
+  commentary: PatternCommentary
+  source: 'ai' | 'template'
+  model?: string | null
+  warnings: string[]
+}
+
+// ---------- screener ----------
+export interface ScreenerMetric { id: string; label: string; kind: 'number' | 'stage'; unit: string; meaning: string }
+export interface ScreenerCondition { metric: string; op: string; value: number | number[] | string | string[] }
+export interface ScreenerSpec {
+  universe: { kind: 'top'; size: number } | { kind: 'list'; symbols: string[] }
+  conditions: ScreenerCondition[]
+  sort: { metric: string; dir: 'asc' | 'desc' }
+  limit: number
+}
+export interface ScreenerRow {
+  symbol: string
+  name: string
+  as_of: string | null
+  price: number | null
+  change_1d_pct: number | null
+  change_5d_pct: number | null
+  change_1m_pct: number | null
+  change_3m_pct: number | null
+  change_6m_pct: number | null
+  rsi14: number | null
+  from_52w_high_pct: number | null
+  from_52w_low_pct: number | null
+  vol_ratio: number | null
+  vs_ma50_pct: number | null
+  vs_ma200_pct: number | null
+  rs_score: number | null
+  market_cap_cr: number | null
+  stage: string | null
+}
+export interface ScreenerInterpretation {
+  title: string
+  summary: string
+  spec: ScreenerSpec
+  chips: { metric: string; text: string }[]
+  unsupported: string[]
+  source: 'ai' | 'manual'
+}
+export interface ScreenerResult extends ScreenerInterpretation {
+  matched: number
+  screened: number
+  requested: number
+  as_of: string | null
+  rows: ScreenerRow[]
+}
+export interface ScreenerInfo { metrics: ScreenerMetric[]; examples: string[]; ai: boolean; universe_sizes: number[]; stages: string[] }

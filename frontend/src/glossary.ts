@@ -51,6 +51,11 @@ export const GLOSSARY: TermGroup[] = [
       },
       { term: 'Support', meaning: 'A price where the stock has stopped falling before, because buyers stepped in. It can act like a floor, but floors can break.' },
       { term: 'Resistance', meaning: 'A price where the stock has stopped rising before, because sellers appeared. It can act like a ceiling.' },
+      {
+        term: 'Breakout',
+        meaning: 'A close that finishes above the top of a recent trading range (the resistance). It is shown as a marker on the chart.',
+        example: 'If the last 20 days closed between 90 and 100 and today closes at 102, that is a breakout above 100. Many breakouts fail, so the app also tells you whether it held.',
+      },
       { term: 'Ceiling', meaning: 'A resistance level the stock has been rejected from more than once. The plan never holds through it.' },
     ],
   },

@@ -1,6 +1,7 @@
 import type { AnalysisResult, Bar, Flag, FlagType, Levels, TimelineRow } from '../types'
 import { alignTimeline, FLAG_META } from '../lib'
 import { ACCENT, BODY, DOWN, FAINT, INK, MUTED, UP } from '../echarts'
+import { findBreakouts, outcomeOf, upTo as breakoutsUpTo, type Breakout } from './breakouts'
 
 export interface ScatterPt {
   idx: number
@@ -24,6 +25,7 @@ export interface ChartModel {
   flagPts: Record<FlagType, ScatterPt[]>
   flagsByIdx: Map<number, Flag[]>
   timeline: (TimelineRow | null)[]
+  breakouts: Breakout[]
   levels: Levels
   yMin: number
   yMax: number
@@ -100,6 +102,7 @@ export function buildModel(r: AnalysisResult): ChartModel {
     ma50: bars.map((b) => b.ma50),
     vol, flagPts, flagsByIdx,
     timeline: alignTimeline(bars, r.timeline),
+    breakouts: findBreakouts(bars),
     levels: r.levels,
     yMin, yMax,
     last: bars.length - 1,
@@ -112,6 +115,7 @@ export interface DynState {
   showMA: boolean
   showLevels: boolean
   showFlags: boolean
+  showBreakouts: boolean
   /** visible span (dates) used to size the shaded bands */
   span: [string, string]
 }
@@ -214,7 +218,7 @@ function markers(m: ChartModel, s: DynState) {
   const replaying = s.reveal != null && s.reveal < m.last
   const idx = s.reveal ?? m.last
   const row = m.timeline[idx]
-  const lines: Record<string, unknown>[] = []
+  const lines: unknown[] = []
   const areas: unknown[] = []
 
   const items: LevelItem[] = []
@@ -258,6 +262,28 @@ function markers(m: ChartModel, s: DynState) {
         { yAxis: row.sell_hi, xAxis: s.span[1] },
       ])
   }
+  if (s.showBreakouts) {
+    const known = breakoutsUpTo(m.breakouts, idx)
+    const b = known[known.length - 1]
+    if (b) {
+      const fmt = b.level.toLocaleString('en-IN', { maximumFractionDigits: 2 })
+      areas.push([
+        { name: 'Range', xAxis: m.dates[b.startIdx], yAxis: b.low, itemStyle: { color: 'rgba(100,116,139,0.10)', borderColor: 'rgba(100,116,139,0.35)', borderWidth: 1, borderType: 'dashed' },
+          label: { show: true, position: 'insideBottomLeft', color: MUTED, backgroundColor: 'rgba(255,255,255,0.85)', padding: [0, 4, 0, 4], borderRadius: 3, fontSize: 10.5, fontWeight: 600, fontFamily: "'IBM Plex Sans', sans-serif" } },
+        { xAxis: m.dates[b.idx], yAxis: b.level },
+      ])
+      lines.push([
+        { coord: [b.startIdx, b.level], lineStyle: { color: INK, type: [5, 4], width: 1.4 }, symbol: 'none', label: { show: false } },
+        { coord: [idx, b.level], symbol: 'none' },
+      ])
+      // The text sits at the breakout end of the range box, so it stays in view when the chart is zoomed in.
+      areas.push([
+        { xAxis: m.dates[b.startIdx], yAxis: b.level, itemStyle: { color: 'rgba(0,0,0,0)' },
+          label: { show: true, formatter: `Resistance ${fmt}`, position: 'insideBottomRight', distance: 3, color: INK, backgroundColor: '#ffffff', borderColor: 'rgba(15,23,42,0.45)', borderWidth: 1, padding: [1, 5, 1, 5], borderRadius: 4, fontSize: 10.5, fontWeight: 600, fontFamily: "'IBM Plex Sans', sans-serif" } },
+        { xAxis: m.dates[b.idx], yAxis: b.level * 1.035 },
+      ])
+    }
+  }
   if (s.reveal != null)
     lines.push({ xAxis: m.dates[idx], lineStyle: { color: ACCENT, type: 'solid', width: 1.2, opacity: 0.8 }, label: { show: false } })
   return { lines, areas }
@@ -288,6 +314,26 @@ export function buildSeries(m: ChartModel, s: DynState) {
     { id: 'ma50', type: 'line', data: s.showMA ? slice(m.ma50, n) : [], showSymbol: false, lineStyle: { width: 1.4, color: MUTED, type: [6, 3] }, silent: true },
   ]
   if (m.hasVol) out.push({ id: 'vol', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: slice(m.vol, n), barMaxWidth: 10 })
+  {
+    const known = s.showBreakouts ? breakoutsUpTo(m.breakouts, n) : []
+    const lastIdx = known.length ? known[known.length - 1].idx : -1
+    out.push({
+      id: 'breakouts', type: 'scatter', z: 7, symbol: 'circle',
+      data: known.map((b) => {
+        const st = outcomeOf(b, m.bars, n).state
+        const col = st === 'failed' ? DOWN : st === 'held' ? UP : ACCENT
+        const bar = m.bars[b.idx]
+        const isLast = b.idx === lastIdx
+        return {
+          value: [b.date, bar.high ?? bar.close], symbolSize: isLast ? 11 : 8, symbolOffset: [0, isLast ? -8 : -6],
+          itemStyle: { color: col, borderColor: '#fff', borderWidth: 1.5 },
+          label: isLast
+            ? { show: true, position: 'top', distance: 10, formatter: 'Breakout', color: '#fff', backgroundColor: INK, borderRadius: 6, padding: [4, 9, 4, 9], fontSize: 12, fontWeight: 600, fontFamily: "'IBM Plex Sans', sans-serif" }
+            : { show: false },
+        }
+      }),
+    })
+  }
   for (const t of FLAG_TYPES) {
     const meta = FLAG_META[t]
     out.push({
@@ -325,7 +371,17 @@ export function tooltipHtml(m: ChartModel, date: string, upTo: number): string {
     ${b.vol_ratio != null ? row('Volume vs 20-day avg', `${b.vol_ratio.toFixed(2)}x`, b.vol_ratio >= 3 ? ACCENT : INK) : ''}
     ${b.delivery_pct != null ? row('Delivery', `${b.delivery_pct.toFixed(1)}%`) : ''}
     ${b.bulk_cr != null && b.bulk_cr > 0 ? row('Bulk buying', `Rs ${b.bulk_cr} cr`, '#0f766e') : ''}
-    ${flags}</div>`
+    ${flags}${breakoutTip(m, i, upTo)}</div>`
+}
+
+function breakoutTip(m: ChartModel, i: number, n: number): string {
+  const b = m.breakouts.find((x) => x.idx === i)
+  if (!b) return ''
+  const o = outcomeOf(b, m.bars, n)
+  const word = o.state === 'failed' ? `slipped back under the range top on ${o.failedOn}` : o.state === 'held' ? 'has held above the range top' : 'too soon to tell'
+  const bits = [`closed ${b.clearPct.toFixed(1)}% above the ${b.level.toLocaleString('en-IN', { maximumFractionDigits: 2 })} range top`]
+  if (b.volRatio != null) bits.push(`volume ${b.volRatio.toFixed(1)}x average`)
+  return `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #eef1f6"><b style="color:${INK}">Breakout</b><div style="color:${BODY};font-size:11.5px;line-height:1.4;max-width:230px;white-space:normal;margin-top:2px">${bits.join(', ')}. ${word}.</div></div>`
 }
 
 function esc(s: string) {
@@ -396,6 +452,6 @@ export function baseOption(m: ChartModel, getReveal: () => number | null) {
         handleStyle: { color: '#fff', borderColor: ACCENT }, moveHandleStyle: { color: ACCENT }, textStyle: { color: MUTED, fontSize: 11 },
       },
     ],
-    series: buildSeries(m, { reveal: null, showMA: true, showLevels: true, showFlags: true, span: [m.dates[0], m.dates[m.last]] }),
+    series: buildSeries(m, { reveal: null, showMA: true, showLevels: true, showFlags: true, showBreakouts: true, span: [m.dates[0], m.dates[m.last]] }),
   }
 }

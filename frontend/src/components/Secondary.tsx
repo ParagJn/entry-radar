@@ -20,7 +20,7 @@ export function SwingMap({ result, tall = false }: { result: AnalysisResult; tal
   const option = useMemo(
     () => ({
       animation: false,
-      grid: { left: 8, right: 12, top: 28, bottom: tall ? 44 : 34, containLabel: true },
+      grid: { left: 8, right: 12, top: 44, bottom: tall ? 44 : 34, containLabel: true },
       tooltip: {
         ...tooltipBase,
         trigger: 'item',
@@ -38,7 +38,11 @@ export function SwingMap({ result, tall = false }: { result: AnalysisResult; tal
       series: [{
         type: 'bar', barMaxWidth: 44,
         data: swings.map((s) => ({ value: s.pct, itemStyle: { color: s.direction === 'up' ? UP : DOWN, borderRadius: s.pct >= 0 ? [4, 4, 0, 0] : [0, 0, 4, 4] } })),
-        label: { show: true, position: 'top', formatter: (p: { dataIndex: number }) => `${fmtPct(swings[p.dataIndex].pct, { digits: 0 })}`, color: INK, fontSize: 11, fontWeight: 600 },
+        label: {
+          show: true, position: 'top', color: INK, fontSize: 11, lineHeight: 14,
+          formatter: (p: { dataIndex: number }) => `{pct|${fmtPct(swings[p.dataIndex].pct, { digits: 0 })}}\n{days|${swings[p.dataIndex].days}d}`,
+          rich: { pct: { fontWeight: 600, fontSize: 11, color: INK, align: 'center' }, days: { fontSize: 10, color: MUTED, align: 'center' } },
+        },
         markLine: { silent: true, symbol: 'none', data: [{ yAxis: 0 }], lineStyle: { color: '#94a3b8', width: 1 }, label: { show: false } },
       }],
     }),
@@ -48,7 +52,7 @@ export function SwingMap({ result, tall = false }: { result: AnalysisResult; tal
   return (
     <section className="card">
       <h3>Swing map</h3>
-      <p className="sub">Each bar is one leg of the price path: green bars are rallies, red bars are declines. The label under a bar is the month the leg began, and the number is how far it moved. Hover a bar for the exact dates and prices.</p>
+      <p className="sub">Each bar is one leg of the price path: green bars are rallies, red bars are declines. The label under a bar is the month the leg began, the percentage is how far it moved, and the small number under it is how many trading days the leg took (for example 38d). Hover a bar for the exact dates and prices.</p>
       <EChart option={option} style={{ height: tall ? 400 : 230 }} ariaLabel="Swing legs" />
     </section>
   )

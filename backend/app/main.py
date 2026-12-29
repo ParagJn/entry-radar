@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import config, db, deps
 from .db import repo
-from .routers import backtest, coach, errors, history, live, trades, watchlist
+from .routers import backtest, coach, errors, history, live, patterns, screener, trades, watchlist
 from .data import loaders, symbols
 from .llm import ica, narrator
 from .schemas import HealthOut, ResolveOut
@@ -54,6 +54,8 @@ app.include_router(trades.router)
 app.include_router(live.router)
 app.include_router(backtest.router)
 app.include_router(coach.router)
+app.include_router(patterns.router)
+app.include_router(screener.router)
 
 
 def run_engine(df: pd.DataFrame) -> dict:

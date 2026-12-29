@@ -1,9 +1,11 @@
 import { createContext, useRef, type KeyboardEvent } from 'react'
 
-export type TabId = 'analyze' | 'watchlist' | 'history' | 'journal' | 'lab'
+export type TabId = 'analyze' | 'patterns' | 'screener' | 'watchlist' | 'history' | 'journal' | 'lab'
 
 export const TABS: { id: TabId; label: string }[] = [
   { id: 'analyze', label: 'Analyze' },
+  { id: 'patterns', label: 'Chart patterns' },
+  { id: 'screener', label: 'Screener' },
   { id: 'watchlist', label: 'Watchlist' },
   { id: 'history', label: 'History' },
   { id: 'journal', label: 'Journal' },
@@ -17,18 +19,20 @@ export const tabDomId = (t: TabId) => `tab-${t}`
 export const panelDomId = (t: TabId) => `panel-${t}`
 
 /** Plain state-based tabs: arrow keys, Home and End move between tabs; only the active tab is in the tab order. */
-export default function Tabs({ active, onChange }: { active: TabId; onChange: (t: TabId) => void }) {
+export default function Tabs({ active, onChange, enabled }: { active: TabId; onChange: (t: TabId) => void; enabled?: Partial<Record<TabId, boolean>> }) {
   const refs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({})
+  const isOn = (id: TabId) => enabled?.[id] !== false
+  const usable = TABS.filter((t) => isOn(t.id))
   const onKey = (e: KeyboardEvent) => {
-    const i = TABS.findIndex((t) => t.id === active)
+    const i = Math.max(0, usable.findIndex((t) => t.id === active))
     let n = i
-    if (e.key === 'ArrowRight') n = (i + 1) % TABS.length
-    else if (e.key === 'ArrowLeft') n = (i - 1 + TABS.length) % TABS.length
+    if (e.key === 'ArrowRight') n = (i + 1) % usable.length
+    else if (e.key === 'ArrowLeft') n = (i - 1 + usable.length) % usable.length
     else if (e.key === 'Home') n = 0
-    else if (e.key === 'End') n = TABS.length - 1
+    else if (e.key === 'End') n = usable.length - 1
     else return
     e.preventDefault()
-    const id = TABS[n].id
+    const id = usable[n].id
     onChange(id)
     refs.current[id]?.focus()
   }
@@ -38,6 +42,8 @@ export default function Tabs({ active, onChange }: { active: TabId; onChange: (t
         {TABS.map((t) => (
           <button
             key={t.id}
+            disabled={!isOn(t.id)}
+            title={!isOn(t.id) ? 'Analyze a stock first to unlock this tab.' : undefined}
             ref={(el) => { refs.current[t.id] = el }}
             type="button"
             role="tab"
@@ -45,7 +51,7 @@ export default function Tabs({ active, onChange }: { active: TabId; onChange: (t
             aria-selected={active === t.id}
             aria-controls={panelDomId(t.id)}
             tabIndex={active === t.id ? 0 : -1}
-            className={`tab ${active === t.id ? 'on' : ''}`}
+            className={`tab ${active === t.id ? 'on' : ''}${!isOn(t.id) ? ' off' : ''}`}
             onClick={() => onChange(t.id)}
           >
             {t.label}
