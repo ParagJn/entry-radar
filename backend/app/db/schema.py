@@ -17,6 +17,7 @@ JSONType = sa.JSON().with_variant(JSONB(), "postgresql")
 
 SOURCES = ("yahoo", "csv")
 SCREEN_SOURCES = ("ai", "manual")
+SIGNAL_STATUSES = ("pending", "open", "closed")
 TRADE_STATUSES = ("open", "closed")
 EXIT_REASONS = ("target", "stop", "trail", "time", "manual")
 
@@ -213,4 +214,41 @@ screen_run_payloads = sa.Table(
     sa.Column("schema_version", sa.Integer, nullable=False),
     sa.Column("response", JSONType, nullable=False),
     sa.Column("tv_symbols", JSONType, nullable=False),
+)
+
+
+# --- the signal ledger: every signal the daily scan produced, and what happened to it afterwards -----------------
+signals = sa.Table(
+    "signals",
+    metadata,
+    sa.Column("id", sa.String(36), primary_key=True),
+    sa.Column("owner_id", sa.String(64), nullable=False),
+    sa.Column("symbol", sa.String(32), nullable=False),
+    sa.Column("name", sa.String(120), nullable=True),
+    sa.Column("rule_id", sa.String(8), nullable=False),
+    sa.Column("rule_name", sa.String(40), nullable=False),
+    sa.Column("signal_date", sa.Date, nullable=False),
+    sa.Column("ref_price", sa.Float, nullable=False),
+    sa.Column("stop", sa.Float, nullable=True),
+    sa.Column("targets", JSONType, nullable=False),
+    sa.Column("ceiling", sa.Float, nullable=True),
+    sa.Column("bt_n", sa.Integer, nullable=False),
+    sa.Column("bt_win_rate", sa.Float, nullable=True),
+    sa.Column("bt_thin", sa.Boolean, nullable=False),
+    sa.Column("status", sa.String(8), nullable=False),
+    sa.Column("entry_date", sa.Date, nullable=True),
+    sa.Column("entry_price", sa.Float, nullable=True),
+    sa.Column("exit_date", sa.Date, nullable=True),
+    sa.Column("exit_price", sa.Float, nullable=True),
+    sa.Column("exit_reason", sa.String(8), nullable=True),
+    sa.Column("ret_pct", sa.Float, nullable=True),
+    sa.Column("last_close", sa.Float, nullable=True),
+    sa.Column("last_date", sa.Date, nullable=True),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+    sa.CheckConstraint(_in("status", SIGNAL_STATUSES), name="status"),
+    sa.CheckConstraint("ref_price > 0", name="ref_price_positive"),
+    sa.UniqueConstraint("owner_id", "symbol", "rule_id", "signal_date", name="uq_signals_owner_symbol_rule_date"),
+    sa.Index("ix_signals_owner_status", "owner_id", "status"),
+    sa.Index("ix_signals_owner_date", "owner_id", "signal_date"),
 )

@@ -669,3 +669,50 @@ export interface SavedScreen {
   created_at: string
 }
 export interface SavedScreenFull extends SavedScreen { response: ScreenerResult }
+
+// ---------- signals ----------
+export type SignalStatus = 'pending' | 'open' | 'closed'
+export interface SignalPosition { qty: number; cost: number; risk_at_stop: number | null; risk_pct: number | null }
+export interface ScanSignal {
+  symbol: string
+  name: string | null
+  rule_id: string
+  rule_name: string
+  signal_date: string
+  ref_price: number
+  stop: number | null
+  targets: number[]
+  ceiling: number | null
+  bt_n: number
+  bt_win_rate: number | null
+  bt_thin: boolean
+  from?: string
+  position: SignalPosition
+}
+export interface ScanResult {
+  scanned: number
+  skipped: number
+  requested: number
+  as_of: string | null
+  notes: string[]
+  recorded: { new: number; already_recorded: number; updated_checked: number; updated_closed: number; updated_failed: number }
+  amount: number
+  scope: string
+  signals: ScanSignal[]
+  disclaimer: string
+}
+export interface LedgerSignal extends Omit<ScanSignal, 'from'> {
+  id: string
+  status: SignalStatus
+  entry_date: string | null
+  entry_price: number | null
+  exit_date: string | null
+  exit_price: number | null
+  exit_reason: string | null
+  ret_pct: number | null
+  last_close: number | null
+  last_date: string | null
+  created_at: string
+}
+export interface SignalStats { n: number; wins: number; win_rate: number | null; avg_ret: number | null; median_ret: number | null; worst: number | null; best: number | null; enough: boolean; needed: number }
+export interface Ledger { items: LedgerSignal[]; stats: SignalStats; disclaimer: string }

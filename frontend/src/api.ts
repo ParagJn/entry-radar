@@ -6,7 +6,7 @@ import type {
 } from './live/types'
 import type {
   AnalysisResult, AnalysisSummary, AnalyzeForm, CloseTradeBody, CoachKind, CoachResponse, HealthInfo, LabRequest, LabResult, NewTradeBody,
-  PatchTradeBody, PracticeTrade, ResolveInfo, TradeStatus, TradeSummary, WatchlistItem, WatchlistRefreshResult, HourlyResult, PatternsResponse, ScreenerInfo, ScreenerInterpretation, ScreenerResult, ScreenerSpec, SavedScreen, SavedScreenFull,
+  PatchTradeBody, PracticeTrade, ResolveInfo, TradeStatus, TradeSummary, WatchlistItem, WatchlistRefreshResult, HourlyResult, PatternsResponse, ScreenerInfo, ScreenerInterpretation, ScreenerResult, ScreenerSpec, SavedScreen, SavedScreenFull, ScanResult, Ledger,
 } from './types'
 
 export class ApiError extends Error {
@@ -282,4 +282,20 @@ export async function savedScreenTradingView(id: string): Promise<{ text: string
   const cd = res.headers.get('Content-Disposition') ?? ''
   const m = /filename="([a-z0-9-]+\.txt)"/.exec(cd)
   return { text: await res.text(), count: Number(res.headers.get('X-Symbol-Count') ?? 0), fileName: m ? m[1] : 'watchlist.txt' }
+}
+
+// ---------- signals ----------
+export const SCAN_TIMEOUT_MS = 170_000
+
+export async function scanSignals(scope: 'watchlist' | 'nifty100' | 'both', amount: number, signal?: AbortSignal): Promise<ScanResult> {
+  return handle<ScanResult>(await request('/api/signals/scan', jsonInit('POST', { scope, amount, record: true }, signal)))
+}
+export async function signalLedger(status: 'all' | 'active' | 'pending' | 'open' | 'closed', amount: number, signal?: AbortSignal): Promise<Ledger> {
+  return handle<Ledger>(await request(`/api/signals?status=${status}&amount=${encodeURIComponent(amount)}`, { signal }))
+}
+export async function refreshSignals(): Promise<{ checked: number; closed: number; failed: number }> {
+  return handle(await request('/api/signals/refresh', { method: 'POST' }))
+}
+export async function deleteSignal(id: string): Promise<void> {
+  await handleEmpty(await request(`/api/signals/${encodeURIComponent(id)}`, { method: 'DELETE' }))
 }

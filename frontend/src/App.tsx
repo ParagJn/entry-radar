@@ -18,6 +18,7 @@ import { useJournalMode } from './live/liveStore'
 import LabTab from './components/LabTab'
 import PatternsTab from './components/PatternsTab'
 import ScreenerTab from './components/ScreenerTab'
+import SignalsTab from './components/SignalsTab'
 import { CoachProvider, CoachScope } from './coach/CoachProvider'
 import CoachToggle from './coach/CoachToggle'
 import CoachSlot from './coach/CoachNote'
@@ -165,6 +166,13 @@ export default function App() {
           <div role="tabpanel" id={panelDomId('patterns')} aria-labelledby={tabDomId('patterns')} className="tab-panel">
             <ErrorBoundary label="Chart patterns" resetKey={result} detail="Something went wrong while showing the chart patterns. Please send this text so it can be fixed:">
               <PatternsTab analysis={result} narrate={ica !== false} />
+            </ErrorBoundary>
+          </div>
+        )}
+        {tab === 'signals' && (
+          <div role="tabpanel" id={panelDomId('signals')} aria-labelledby={tabDomId('signals')} className="tab-panel">
+            <ErrorBoundary label="Signals" resetKey={tab} detail="Something went wrong while showing the signals. Please send this text so it can be fixed:">
+              <SignalsTab onAnalyze={analyzeSymbol} />
             </ErrorBoundary>
           </div>
         )}

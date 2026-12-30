@@ -281,12 +281,12 @@ export default function ScreenerTab({ onAnalyze }: { onAnalyze: (symbol: string)
                 <div className="table-scroll sc-scroll" tabIndex={0} role="region" aria-label="Screen results">
                   <table className="data sc-table">
                     <thead>
-                      <tr>{cols.map((c) => <th key={c} scope="col" className={c === 'symbol' || c === 'stage' || c === 'as_of' ? '' : 'num'}>{labelOf(c)}</th>)}<th scope="col"><span className="sr-only">Open</span></th></tr>
+                      <tr>{cols.map((c) => <th key={c} scope="col" className={`${c === 'symbol' || c === 'stage' || c === 'as_of' ? '' : 'num'} sc-c-${c}`}>{labelOf(c)}</th>)}<th scope="col"><span className="sr-only">Open</span></th></tr>
                     </thead>
                     <tbody>
                       {result.rows.map((r) => (
                         <tr key={r.symbol}>
-                          {cols.map((c) => <td key={c} className={c === 'symbol' || c === 'stage' || c === 'as_of' ? '' : 'num'}><Cell id={c} row={r} /></td>)}
+                          {cols.map((c) => <td key={c} className={`${c === 'symbol' || c === 'stage' || c === 'as_of' ? '' : 'num'} sc-c-${c}`}><Cell id={c} row={r} /></td>)}
                           <td className="act-cell"><button type="button" className="btn btn-ghost btn-sm" onClick={() => onAnalyze(r.symbol)}>Analyze</button></td>
                         </tr>
                       ))}

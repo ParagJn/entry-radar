@@ -25,7 +25,7 @@ def test_every_table_compiles_for_postgres_and_sqlite():
 def test_no_integer_primary_keys_no_native_enum_no_naive_timestamps():
     assert {t.name for t in metadata.sorted_tables} == {
         "analyses", "analysis_payloads", "watchlist_items", "paper_trades",
-        "live_txns", "price_quotes", "tax_settings", "tax_carry_forward", "screen_runs", "screen_run_payloads"}
+        "live_txns", "price_quotes", "tax_settings", "tax_carry_forward", "screen_runs", "screen_run_payloads", "signals"}
     natural_keys = {("price_quotes", "symbol"), ("tax_settings", "owner_id")}  # natural keys, never autoincrement
     for table in metadata.sorted_tables:
         for pk in table.primary_key.columns:
@@ -69,7 +69,7 @@ def test_sqlite_foreign_keys_pragma_is_on():
 
 def test_migration_matches_schema_py():
     db.upgrade()
-    assert db.current_revision() == db.head_revision() == "0003"
+    assert db.current_revision() == db.head_revision() == "0004"
     assert db.schema_diff() == []
 
 
@@ -80,7 +80,7 @@ def test_upgrade_is_idempotent_and_cli_works(capsys):
     assert main(["upgrade"]) == 0
     assert main(["check"]) == 0
     assert main(["current"]) == 0
-    assert "0003" in capsys.readouterr().out
+    assert "0004" in capsys.readouterr().out
     assert main(["nope"]) == 2
 
 
@@ -110,7 +110,7 @@ def test_live_tables_use_integer_paise_never_float_or_numeric():
 
 def test_migration_0002_up_and_down_on_sqlite():
     db.upgrade()
-    assert db.current_revision() == "0003"
+    assert db.current_revision() == "0004"
     from alembic import command
     command.downgrade(db.migrate.alembic_config(), "0002")
     with db.connection() as conn:
@@ -150,6 +150,7 @@ def test_migration_0003_screen_history_up_and_down_keeps_older_data():
         names = set(sa.inspect(conn).get_table_names())
         repo.add_watch(conn, "local", "KROSS.NS", "kept")
     assert {"screen_runs", "screen_run_payloads"} <= names
+    command.downgrade(db.migrate.alembic_config(), "0003")
     command.downgrade(db.migrate.alembic_config(), "0002")
     assert db.current_revision() == "0002"
     with db.connection() as conn:
@@ -157,10 +158,44 @@ def test_migration_0003_screen_history_up_and_down_keeps_older_data():
         assert len(repo.list_watchlist(conn, "local")) == 1                      # nothing else was touched
     assert not ({"screen_runs", "screen_run_payloads"} & names) and {"live_txns", "analyses", "watchlist_items"} <= names
     db.upgrade()
-    assert db.current_revision() == "0003" and db.schema_diff() == []
+    assert db.current_revision() == "0004" and db.schema_diff() == []
 
 
 def test_screen_history_json_columns_are_jsonb_on_postgres_only():
     for col in ("response", "tv_symbols"):
         assert "JSONB" in str(CreateTable(metadata.tables["screen_run_payloads"]).compile(dialect=postgresql.dialect()))
         assert "JSONB" not in str(CreateTable(metadata.tables["screen_run_payloads"]).compile(dialect=sqlite.dialect()))
+
+
+def test_migration_0004_signals_up_and_down_keeps_older_data():
+    from alembic import command
+    db.upgrade()
+    with db.connection() as conn:
+        assert "signals" in set(sa.inspect(conn).get_table_names())
+        repo.add_watch(conn, "local", "KROSS.NS", "kept")
+    command.downgrade(db.migrate.alembic_config(), "0003")
+    assert db.current_revision() == "0003"
+    with db.connection() as conn:
+        names = set(sa.inspect(conn).get_table_names())
+        assert len(repo.list_watchlist(conn, "local")) == 1
+    assert "signals" not in names and {"screen_runs", "screen_run_payloads", "live_txns", "analyses"} <= names
+    db.upgrade()
+    assert db.current_revision() == "0004" and db.schema_diff() == []
+
+
+def test_signals_table_rejects_a_bad_status_a_non_positive_price_and_a_duplicate():
+    import datetime as dt
+    db.upgrade()
+    from app.db.schema import signals
+    now = dt.datetime.now(dt.timezone.utc)
+    base = dict(id="a" * 36, owner_id="local", symbol="X.NS", rule_id="E1", rule_name="n", signal_date=dt.date(2026, 1, 1), ref_price=10.0, targets=[],
+                bt_n=0, bt_thin=True, status="pending", created_at=now, updated_at=now)
+    with db.connection() as conn:
+        conn.execute(signals.insert().values(**base))
+    for bad in (dict(id="b" * 36, status="done"), dict(id="c" * 36, ref_price=0), dict(id="d" * 36)):     # last one repeats owner+symbol+rule+date
+        try:
+            with db.connection() as conn:
+                conn.execute(signals.insert().values(**{**base, **bad}))
+        except sa.exc.IntegrityError:
+            continue
+        raise AssertionError(f"accepted {bad}")

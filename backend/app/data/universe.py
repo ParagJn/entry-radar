@@ -24,6 +24,7 @@ _banks_cache: list = []       # [(time, {NSE code})]
 
 
 def clear_cache() -> None:
+    _daily_cache.clear()
     _universe_cache.clear()
     _prices_cache.clear()
     _caps_cache.clear()
@@ -162,3 +163,45 @@ def bank_symbols(fetcher: Callable[[], set[str]] | None = None) -> set[str]:
     banks = (fetcher or _yahoo_banks)()
     _banks_cache[:] = [(time.monotonic(), banks)]
     return banks
+
+
+# ---- two years of daily bars, for the signal scan (the engine's default window) ---------------------------------------
+DAILY_TTL_S = 15 * 60
+_daily_cache: dict[str, tuple[float, pd.DataFrame]] = {}
+
+
+def _yahoo_daily(symbols: list[str]) -> pd.DataFrame:
+    import yfinance as yf
+
+    return yf.download(symbols, period="2y", interval="1d", auto_adjust=False, group_by="ticker", threads=True, progress=False)
+
+
+def clear_daily_cache() -> None:
+    _daily_cache.clear()
+
+
+def daily_histories(symbols: list[str], fetcher: Callable[[list[str]], pd.DataFrame] | None = None) -> dict[str, pd.DataFrame]:
+    """{symbol: two years of daily bars}. A symbol Yahoo could not supply is simply missing; one bad batch never fails the rest."""
+    out: dict[str, pd.DataFrame] = {}
+    need: list[str] = []
+    now = time.monotonic()
+    for s in symbols:
+        hit = _daily_cache.get(s)
+        if hit and now - hit[0] < DAILY_TTL_S:
+            out[s] = hit[1]
+        else:
+            need.append(s)
+    for i in range(0, len(need), BATCH):
+        chunk = need[i : i + BATCH]
+        try:
+            df = (fetcher or _yahoo_daily)(chunk)
+        except Exception:
+            continue
+        if df is None or len(df) == 0:
+            continue
+        for s in chunk:
+            part = _slice(df, s, single=len(chunk) == 1)
+            if part is not None:
+                _daily_cache[s] = (time.monotonic(), part)
+                out[s] = part
+    return out
