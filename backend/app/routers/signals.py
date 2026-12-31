@@ -26,8 +26,10 @@ router = APIRouter(prefix="/api/signals", tags=["signals"])
 SCAN_TIMEOUT_S = 150.0
 MIN_AMOUNT, MAX_AMOUNT = 1_000.0, 100_000_000.0
 DEFAULT_AMOUNT = 20_000.0
-SCOPES = ("watchlist", "nifty100", "both")
-MAX_SYMBOLS = 400
+SCOPES = ("watchlist", "nifty100", "both", "midsmall")
+MAX_SYMBOLS = 600
+# which official NSE lists each scope reads (the watchlist is added separately)
+SCOPE_INDEXES = {"watchlist": (), "nifty100": ("nifty100",), "both": ("nifty100",), "midsmall": ("midcap150", "smallcap250")}
 
 
 class ScanIn(BaseModel):
@@ -43,29 +45,36 @@ def _bad(msg: str, status: int = 422):
 
 
 def _members(scope: str, watch: list[str]) -> tuple[list[dict], list[str]]:
-    """The stocks to scan: [{symbol, name, from}] and any notes. NIFTY 100 comes from NSE's official list."""
+    """The stocks to scan: [{symbol, name, from}] and any notes. Index lists come from NSE's official files."""
     notes: list[str] = []
     out: dict[str, dict] = {}
     if scope in ("watchlist", "both"):
         for s in watch:
             out[s] = {"symbol": s, "name": "", "from": "watchlist"}
-    if scope in ("nifty100", "both"):
+    indexes = SCOPE_INDEXES[scope]
+    failed = 0
+    for idx in indexes:
         try:
-            lst = nse_lists.load("nifty100")
-            if lst["stale"]:
-                notes.append(f"NSE could not be reached just now, so the NIFTY 100 list is the saved copy from {lst['fetched_on']}.")
-            for m in lst["members"]:
-                sym = m["symbol"] + ".NS"
-                if sym in out:
-                    out[sym]["name"] = m["name"]
-                    out[sym]["from"] = "both"
-                else:
-                    out[sym] = {"symbol": sym, "name": m["name"], "from": "nifty100"}
+            lst = nse_lists.load(idx)
         except LookupError as exc:
-            if scope == "nifty100":
+            failed += 1
+            if failed == len(indexes) and scope != "both":
                 raise
             notes.append(str(exc))
-    return list(out.values())[:MAX_SYMBOLS], notes
+            continue
+        if lst["stale"]:
+            notes.append(f"NSE could not be reached just now, so the {lst['label']} list is the saved copy from {lst['fetched_on']}.")
+        for m in lst["members"]:
+            sym = m["symbol"] + ".NS"
+            if sym in out:
+                out[sym]["name"] = m["name"]
+                out[sym]["from"] = "both"
+            else:
+                out[sym] = {"symbol": sym, "name": m["name"], "from": idx}
+    members = list(out.values())
+    if len(members) > MAX_SYMBOLS:
+        notes.append(f"That is more than {MAX_SYMBOLS} stocks, so only the first {MAX_SYMBOLS} were scanned.")
+    return members[:MAX_SYMBOLS], notes
 
 
 def _frame(raw: pd.DataFrame, symbol: str) -> pd.DataFrame:
@@ -138,7 +147,7 @@ def watchlist_size(conn: deps.Conn, owner: deps.Owner):
 async def scan(body: ScanIn):
     """Run the daily scan. Records each new signal once (never twice for the same stock, rule and day), then updates older ones."""
     if body.scope not in SCOPES:
-        return _bad("Scope should be watchlist, nifty100 or both.")
+        return _bad("Scope should be watchlist, nifty100, both or midsmall.")
     amount = float(body.amount)
     if not math.isfinite(amount):
         return _bad("The amount should be a number.")

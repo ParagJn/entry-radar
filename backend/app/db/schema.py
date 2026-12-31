@@ -154,8 +154,12 @@ price_quotes = sa.Table(
     sa.Column("as_of", sa.Date, nullable=False),
     sa.Column("source", sa.String(8), nullable=False),
     sa.Column("fetched_at", sa.DateTime(timezone=True), nullable=False),
+    # the close of the trading day before `as_of`, so a holding can show what it gained or lost in the latest session (migration 0005)
+    sa.Column("prev_price_paise", sa.BigInteger, nullable=True),
+    sa.Column("prev_as_of", sa.Date, nullable=True),
     sa.CheckConstraint(_in("source", PRICE_SOURCES), name="source"),
     sa.CheckConstraint("price_paise > 0", name="price_positive"),
+    sa.CheckConstraint("prev_price_paise IS NULL OR prev_price_paise > 0", name="prev_price_positive"),
 )
 
 tax_settings = sa.Table(

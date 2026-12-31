@@ -90,7 +90,8 @@ def refresh_watchlist(conn: deps.Conn, owner: deps.Owner):
     outcome = prices.refresh([i["symbol"] for i in items])
     for r in outcome:
         if r["ok"]:
-            live_repo.upsert_quote(conn, r["symbol"], r["price_paise"], r["as_of"], "yahoo")
+            live_repo.upsert_quote(conn, r["symbol"], r["price_paise"], r["as_of"], "yahoo",
+                                prev_price_paise=r.get("prev_price_paise"), prev_as_of=r.get("prev_as_of"))
     return {
         "results": [{"symbol": r["symbol"], "ok": r["ok"], "message": r["message"]} for r in outcome],
         "items": repo.list_watchlist(conn, owner),

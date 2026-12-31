@@ -108,9 +108,13 @@ def get_quotes(conn: Connection, symbols: list[str] | None = None) -> dict[str, 
     return out
 
 
-def upsert_quote(conn: Connection, symbol: str, price_paise: int, as_of: date, source: str) -> None:
-    """Portable upsert (no dialect-specific syntax): update, and insert if nothing was updated."""
-    vals = dict(price_paise=price_paise, as_of=as_of, source=source, fetched_at=utcnow())
+def upsert_quote(conn: Connection, symbol: str, price_paise: int, as_of: date, source: str, *,
+                 prev_price_paise: int | None = None, prev_as_of: date | None = None) -> None:
+    """Portable upsert (no dialect-specific syntax): update, and insert if nothing was updated.
+    A typed-in (manual) price carries no previous close: nobody knows what yesterday's was, so none is shown for it."""
+    if source != "yahoo":
+        prev_price_paise = prev_as_of = None
+    vals = dict(price_paise=price_paise, as_of=as_of, source=source, fetched_at=utcnow(), prev_price_paise=prev_price_paise, prev_as_of=prev_as_of)
     res = conn.execute(price_quotes.update().where(price_quotes.c.symbol == symbol).values(**vals))
     if res.rowcount == 0:
         try:

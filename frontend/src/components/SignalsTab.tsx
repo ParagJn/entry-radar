@@ -8,8 +8,13 @@ import { EXIT_WORDS, evidence, parseAmount, readAmount, saveAmount, sheetText, w
 import type { LedgerSignal, ScanResult, ScanSignal, SignalStats } from '../types'
 import { ConfirmButton, InlineError, Notice } from './ui'
 
-type Scope = 'both' | 'watchlist' | 'nifty100'
-const SCOPE_LABEL: Record<Scope, string> = { both: 'My watchlist and the NIFTY 100', watchlist: 'My watchlist only', nifty100: 'The NIFTY 100' }
+type Scope = 'both' | 'watchlist' | 'nifty100' | 'midsmall'
+const SCOPE_LABEL: Record<Scope, string> = {
+  both: 'My watchlist and the NIFTY 100',
+  watchlist: 'My watchlist only',
+  nifty100: 'The NIFTY 100 (large caps)',
+  midsmall: 'Mid and small caps (Midcap 150 + Smallcap 250)',
+}
 
 function Evidence({ s }: { s: { bt_n: number; bt_win_rate: number | null; bt_thin: boolean } }) {
   const e = evidence(s)
@@ -135,7 +140,7 @@ export default function SignalsTab({ onAnalyze }: { onAnalyze: (symbol: string) 
           {amount == null ? 'Enter an amount between \u20b91,000 and \u20b910 crore.' : 'Shares are whole numbers, so a little of the amount is usually left over.'}
         </p>
         {error && <InlineError title="That did not work." message={error} />}
-        {busy && <div className="loading" role="status" aria-live="polite"><div className="sk sk-chart"><span>Reading two years of prices for each stock. This takes a few seconds.</span></div></div>}
+        {busy && <div className="loading" role="status" aria-live="polite"><div className="sk sk-chart"><span>{scope === 'midsmall' ? 'Reading two years of prices for about 400 stocks. This takes about 20 to 30 seconds.' : 'Reading two years of prices for each stock. This takes a few seconds.'}</span></div></div>}
 
         {scan && !busy && (
           <div className="sg-result">

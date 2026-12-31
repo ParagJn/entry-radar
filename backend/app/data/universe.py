@@ -70,11 +70,17 @@ def _yahoo_history(symbols: list[str]) -> pd.DataFrame:
     return yf.download(symbols, period="1y", interval="1d", auto_adjust=False, group_by="ticker", threads=True, progress=False)
 
 
-def _slice(df: pd.DataFrame, sym: str, single: bool) -> pd.DataFrame | None:
-    try:
-        part = df if single else df[sym]
-    except KeyError:
-        return None
+def _slice(df: pd.DataFrame, sym: str, single: bool = False) -> pd.DataFrame | None:
+    """One stock's bars out of a Yahoo download. With group_by="ticker" Yahoo puts the symbol on top even for a batch of ONE,
+    so the symbol is always looked up when the columns are two-level. A plain one-level table (a single stock from a CSV or
+    a test) is taken as it is."""
+    if isinstance(df.columns, pd.MultiIndex):
+        try:
+            part = df[sym]
+        except KeyError:
+            return None
+    else:
+        part = df
     part = part.dropna(how="all")
     return part if len(part) else None
 

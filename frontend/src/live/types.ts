@@ -89,6 +89,11 @@ export interface LiveHolding {
   unrealized_pct: number | null
   unrealized_short: number | null
   unrealized_long: number | null
+  /** Gain or loss in the latest session: shares held now x (latest close - the close before it). Null when there is no honest figure. */
+  day_change: number | null
+  day_change_pct: number | null
+  prev_close: number | null
+  prev_close_as_of: string | null
   oldest_buy_date: string | null
   lots: LiveLot[]
 }
@@ -99,6 +104,10 @@ export interface HoldingsTotals {
   unrealized: number | null
   unrealized_pct: number | null
   value_known: boolean
+  /** Only given when every holding has a day change. */
+  day_change: number | null
+  day_change_pct: number | null
+  day_known: boolean
 }
 
 export interface HoldingsResponse {

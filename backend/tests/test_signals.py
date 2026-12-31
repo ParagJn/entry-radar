@@ -354,3 +354,98 @@ def test_nothing_in_the_app_can_place_an_order():
     text = "\n".join(p.read_text() for p in root.rglob("*.py"))
     for word in ("breeze", "place_order", "icicidirect", "kiteconnect", "upstox", "angelone", "smartapi"):
         assert word not in text.lower(), f"found '{word}': the app must not contain broker order code"
+
+
+# ---- the mid and small cap scope --------------------------------------------------------------------------
+def csv_of(codes, industry="Healthcare"):
+    return "Company Name,Industry,Symbol,Series,ISIN Code\n" + "".join(f"{c} Ltd.,{industry},{c},EQ,INE{i:09d}\n" for i, c in enumerate(codes))
+
+
+@pytest.fixture
+def lists(monkeypatch):
+    files = {"ind_nifty100list.csv": csv_of(["LRG1", "LRG2", "LRG3", "LRG4", "LRG5", "LRG6", "LRG7", "LRG8", "LRG9", "LRG10"]),
+             "ind_niftymidcap150list.csv": csv_of(["MID1", "MID2", "MID3", "MID4", "MID5", "MID6", "MID7", "MID8", "MID9", "MID10"]),
+             "ind_niftysmallcap250list.csv": csv_of(["SML1", "SML2", "SML3", "SML4", "SML5", "SML6", "SML7", "SML8", "SML9", "SML10", "MID1"])}   # MID1 is in both
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "_download", lambda f: files[f])
+    monkeypatch.setattr(universe, "_yahoo_daily", lambda syms: pd.concat({s: frame([100 + 0.05 * j for j in range(120)]) for s in syms}, axis=1))
+    return files
+
+
+def test_the_mid_and_small_cap_scope_reads_both_official_lists_once_each(client, lists):
+    j = client.post("/api/signals/scan", json={"scope": "midsmall", "record": False}).json()
+    syms = {s["symbol"] for s in j["signals"]}
+    assert j["requested"] == 20 and j["scanned"] == 20                       # 10 mid + 11 small, MID1 counted once
+    assert all(x.startswith(("MID", "SML")) for x in (s[:-3] for s in syms)) and not any(s.startswith("LRG") for s in syms)
+    assert len([s for s in j["signals"] if s["symbol"] == "MID1.NS"]) == 1
+
+
+def test_the_large_cap_and_watchlist_scopes_do_not_read_the_mid_and_small_lists(client, lists):
+    j = client.post("/api/signals/scan", json={"scope": "nifty100", "record": False}).json()
+    assert j["requested"] == 10 and all(s["symbol"].startswith("LRG") for s in j["signals"])
+    client.post("/api/watchlist", json={"symbol": "KROSS.NS"})
+    w = client.post("/api/signals/scan", json={"scope": "watchlist", "record": False}).json()
+    assert w["requested"] == 1 and [s["symbol"] for s in w["signals"]] == ["KROSS.NS"]
+
+
+def test_the_mid_and_small_scope_ignores_the_watchlist(client, lists):
+    client.post("/api/watchlist", json={"symbol": "KROSS.NS"})
+    j = client.post("/api/signals/scan", json={"scope": "midsmall", "record": False}).json()
+    assert "KROSS.NS" not in {s["symbol"] for s in j["signals"]} and j["requested"] == 20
+
+
+def test_if_one_of_the_two_lists_is_unavailable_the_other_still_scans_and_the_page_is_told(client, lists, monkeypatch):
+    def only_mid(f):
+        if "smallcap" in f:
+            raise LookupError("down")
+        return lists[f]
+
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "CACHE_DIR", nse_lists.CACHE_DIR.parent / "empty")      # no saved copy to fall back on
+    monkeypatch.setattr(nse_lists, "_download", only_mid)
+    j = client.post("/api/signals/scan", json={"scope": "midsmall", "record": False}).json()
+    assert j["requested"] == 10 and any("could not get the official NSE stock list" in n for n in j["notes"])
+
+
+def test_if_neither_list_is_available_the_scan_fails_plainly(client, lists, monkeypatch):
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "CACHE_DIR", nse_lists.CACHE_DIR.parent / "empty2")
+    monkeypatch.setattr(nse_lists, "_download", lambda f: (_ for _ in ()).throw(LookupError("down")))
+    r = client.post("/api/signals/scan", json={"scope": "midsmall", "record": False})
+    assert r.status_code == 502 and "official NSE stock list" in r.json()["detail"] and "Traceback" not in r.text
+
+
+def test_mid_and_small_signals_are_recorded_and_not_duplicated_like_any_other(client, lists):
+    a = client.post("/api/signals/scan", json={"scope": "midsmall"}).json()
+    assert a["recorded"]["new"] == 20 and len(client.get("/api/signals").json()["items"]) == 20
+    b = client.post("/api/signals/scan", json={"scope": "midsmall"}).json()
+    assert b["recorded"]["new"] == 0 and b["recorded"]["already_recorded"] == 20
+
+
+def test_a_huge_group_is_capped_with_a_note(client, monkeypatch):
+    big = csv_of([f"S{i:04d}" for i in range(450)])
+    nse_lists.clear_cache()
+    monkeypatch.setattr(nse_lists, "_download", lambda f: big)
+    monkeypatch.setattr(universe, "_yahoo_daily", lambda syms: pd.concat({s: frame([100 + 0.05 * j for j in range(120)]) for s in syms}, axis=1))
+    from app.routers import signals as R
+    monkeypatch.setattr(R, "MAX_SYMBOLS", 300)
+    j = client.post("/api/signals/scan", json={"scope": "midsmall", "record": False}).json()
+    assert j["requested"] == 300 and any("only the first 300" in n for n in j["notes"])
+
+
+def test_a_one_stock_download_has_the_same_two_level_layout_as_a_batch_and_is_read_correctly():
+    """Real Yahoo wraps even a single stock under its symbol (group_by='ticker'). Reading it as a flat table lost every column."""
+    wrapped = pd.concat({"ONE.NS": frame([100 + 0.05 * j for j in range(60)])}, axis=1)
+    assert isinstance(wrapped.columns, pd.MultiIndex)
+    got = universe._slice(wrapped, "ONE.NS")
+    assert got is not None and len(got) == 60 and "Close" in got.columns
+    assert universe._slice(wrapped, "OTHER.NS") is None                        # asking for a different symbol finds nothing
+    flat = frame([100 + 0.05 * j for j in range(60)])                          # a plain one-level table is still accepted
+    assert len(universe._slice(flat, "ANY.NS")) == 60
+
+
+def test_a_watchlist_of_one_stock_scans_through_the_real_download_shape(client, monkeypatch):
+    monkeypatch.setattr(universe, "_yahoo_daily", lambda syms: pd.concat({s: frame([100 + 0.05 * j for j in range(120)]) for s in syms}, axis=1))
+    client.post("/api/watchlist", json={"symbol": "KROSS.NS"})
+    j = client.post("/api/signals/scan", json={"scope": "watchlist", "record": False}).json()
+    assert j["requested"] == 1 and j["scanned"] == 1 and [s["symbol"] for s in j["signals"]] == ["KROSS.NS"]

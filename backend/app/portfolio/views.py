@@ -57,10 +57,26 @@ def _lot_json(lot: Lot, price: int | None, settings: TaxSettings, today: date) -
     }
 
 
+def _day_change(q: dict | None, qty: int) -> dict | None:
+    """What a holding gained or lost in the latest session: shares x (latest close - the close before it).
+
+    None unless the price came from Yahoo and Yahoo also gave the close of an EARLIER trading day. A price you typed in has no
+    yesterday, so no day change is claimed for it. Shares are today's holding, so this is the day's move on what you hold now."""
+    if not q or q.get("source") != "yahoo":
+        return None
+    prev, price = q.get("prev_price_paise"), q.get("price_paise")
+    prev_as_of, as_of = q.get("prev_as_of"), q.get("as_of")
+    if not prev or prev <= 0 or not price or price <= 0 or prev_as_of is None or as_of is None or prev_as_of >= as_of:
+        return None
+    return {"paise": qty * (price - prev), "prev_value_paise": qty * prev, "prev_paise": prev, "prev_as_of": prev_as_of, "pct": pct(price - prev, prev)}
+
+
 def build_holdings(results: dict[str, LedgerResult], quotes: dict[str, dict], settings: TaxSettings, today: date) -> dict:
     holdings = []
     tot_invested = tot_value = 0
+    tot_day = tot_prev_value = 0
     all_known = True
+    day_known = True
     for sym, res in results.items():
         lots = res.open_lots
         if not lots:
@@ -70,6 +86,7 @@ def build_holdings(results: dict[str, LedgerResult], quotes: dict[str, dict], se
         qty = sum(l.qty_remaining for l in lots)
         invested = sum(l.remaining_cost_paise for l in lots)
         value = qty * price if price is not None else None
+        day = _day_change(q, qty)
         unreal = value - invested if value is not None else None
         short = long_ = None
         if price is not None:
@@ -85,10 +102,17 @@ def build_holdings(results: dict[str, LedgerResult], quotes: dict[str, dict], se
             all_known = False
         else:
             tot_value += value
+        if day is None:
+            day_known = False
+        else:
+            tot_day += day["paise"]
+            tot_prev_value += day["prev_value_paise"]
         holdings.append({
             "symbol": sym, "quantity": qty, "avg_cost": unit_rupees(invested, qty), "invested": R(invested),
             "price": R(price), "price_as_of": q["as_of"] if q else None, "price_source": q["source"] if q else None,
             "value": R(value), "unrealized": R(unreal), "unrealized_pct": pct(unreal, invested) if unreal is not None else None,
+            "day_change": R(day["paise"]) if day else None, "day_change_pct": day["pct"] if day else None,
+            "prev_close": R(day["prev_paise"]) if day else None, "prev_close_as_of": day["prev_as_of"] if day else None,
             "unrealized_short": R(short), "unrealized_long": R(long_),
             "oldest_buy_date": min(l.txn["txn_date"] for l in lots),
             "lots": [_lot_json(l, price, settings, today) for l in lots],
@@ -99,6 +123,10 @@ def build_holdings(results: dict[str, LedgerResult], quotes: dict[str, dict], se
         "unrealized": R(tot_value - tot_invested) if all_known else None,
         "unrealized_pct": pct(tot_value - tot_invested, tot_invested) if all_known else None,
         "value_known": all_known,
+        # the latest session's gain or loss over every holding. Only given when EVERY holding has a previous close from the same pair of days.
+        "day_change": R(tot_day) if day_known and holdings else None,
+        "day_change_pct": pct(tot_day, tot_prev_value) if day_known and holdings else None,
+        "day_known": bool(day_known and holdings),
     }
     return {"as_of": today, "holdings": holdings, "totals": totals,
             "_paise": {"invested": tot_invested, "value": tot_value if all_known else None}}

@@ -20,6 +20,7 @@ def client(monkeypatch):
         raise AssertionError("tests must not reach Yahoo")
 
     monkeypatch.setattr(prices, "fetch_latest_close", boom)
+    monkeypatch.setattr(prices, "fetch_last_two_closes", boom)
     with TestClient(main.app) as c:
         yield c
     main.app.dependency_overrides.clear()
@@ -181,14 +182,14 @@ def test_refresh_with_mocked_yahoo_one_symbol_failing(client, monkeypatch):
         seen.append(sym)
         if sym == "BAD.NS":
             raise RuntimeError("yahoo exploded")
-        return (1_234_567 if sym == "TCS.NS" else 150_050, date(2026, 12, 19))
+        return (1_234_567 if sym == "TCS.NS" else 150_050, date(2026, 12, 19), None)
 
-    monkeypatch.setattr(prices, "fetch_latest_close", fake)
+    monkeypatch.setattr(prices, "fetch_last_two_closes", fake)
     r = client.post("/api/live/prices/refresh")
     assert r.status_code == 200
     res = {x["symbol"]: x for x in r.json()["results"]}
     assert sorted(seen) == ["BAD.NS", "INFY.NS", "TCS.NS"]
-    assert res["INFY.NS"] == {"symbol": "INFY.NS", "ok": True, "price": 1500.5, "as_of": "2026-12-19", "message": "Updated from Yahoo Finance."}
+    assert res["INFY.NS"] == {"symbol": "INFY.NS", "ok": True, "price": 1500.5, "as_of": "2026-12-19", "message": "Updated from Yahoo Finance."}   # the response shape is unchanged
     assert res["TCS.NS"]["price"] == 12345.67
     assert res["BAD.NS"]["ok"] is False and res["BAD.NS"]["price"] is None and "BAD.NS" in res["BAD.NS"]["message"]
     h = {x["symbol"]: x for x in client.get("/api/live/holdings").json()["holdings"]}
@@ -229,7 +230,9 @@ def test_scenario_holdings(scenario):
     assert lot["qty_remaining"] == 50 and lot["unit_cost"] == 600.0
     assert lot["long_term_on"] == "2027-03-06"
     assert lot["plan_status"] == "ok" and lot["stop"] == 560.0
-    assert j["totals"] == {"invested": 30000.0, "value": 32500.0, "unrealized": 2500.0, "unrealized_pct": 8.33, "value_known": True}
+    # the price here was typed in, so there is no honest "since yesterday" figure and the day-change fields say so
+    assert j["totals"] == {"invested": 30000.0, "value": 32500.0, "unrealized": 2500.0, "unrealized_pct": 8.33, "value_known": True,
+                           "day_change": None, "day_change_pct": None, "day_known": False}
     assert (h["unrealized_short"], h["unrealized_long"]) == (2500.0, 0.0)
 
 
@@ -379,3 +382,136 @@ def test_owned_analysis_id_is_kept_and_nulled_when_the_analysis_is_deleted(clien
     assert ok(client, analysis_id=theirs)["analysis_id"] is None
     assert client.delete(f"/api/analyses/{mine}").status_code == 204
     assert all(t["analysis_id"] is None for t in client.get("/api/live/txns").json())
+
+
+# --- the day's gain or loss on each holding ("since yesterday's close") --------------------------------------
+def refresh_with(client, monkeypatch, table):
+    """table: {symbol: (latest paise, latest date, (prev paise, prev date) | None)}; a missing symbol fails."""
+    def fake(sym):
+        if sym not in table:
+            raise RuntimeError("yahoo down")
+        return table[sym]
+
+    monkeypatch.setattr(prices, "fetch_last_two_closes", fake)
+    return client.post("/api/live/prices/refresh")
+
+
+def holdings(client):
+    j = client.get("/api/live/holdings").json()
+    return {h["symbol"]: h for h in j["holdings"]}, j["totals"]
+
+
+def test_a_holding_shows_what_it_gained_or_lost_since_the_previous_close(client, monkeypatch):
+    ok(client, symbol="BEL.NS", qty=730, price=267.5)
+    ok(client, symbol="RVNL.NS", qty=550, price=453.92)
+    refresh_with(client, monkeypatch, {"BEL.NS": (40000, date(2026, 12, 29), (41380, date(2026, 12, 28))),
+                                       "RVNL.NS": (17980, date(2026, 12, 29), (18275, date(2026, 12, 28)))})
+    h, t = holdings(client)
+    assert h["BEL.NS"]["day_change"] == -10074.0 and h["BEL.NS"]["day_change_pct"] == -3.33     # 730 x (400.00 - 413.80)
+    assert h["BEL.NS"]["prev_close"] == 413.8 and h["BEL.NS"]["prev_close_as_of"] == "2026-12-28"
+    assert h["RVNL.NS"]["day_change"] == -1622.5 and h["RVNL.NS"]["day_change_pct"] == -1.61    # 550 x (179.80 - 182.75)
+    assert t["day_known"] is True and t["day_change"] == -11696.5
+    prev_total = 730 * 413.8 + 550 * 182.75
+    assert t["day_change_pct"] == pytest.approx(-11696.5 / prev_total * 100, abs=0.01)
+
+
+def test_a_gain_is_positive(client, monkeypatch):
+    ok(client, symbol="INFY.NS", qty=10, price=100)
+    refresh_with(client, monkeypatch, {"INFY.NS": (150000, date(2026, 12, 29), (148000, date(2026, 12, 28)))})
+    h, t = holdings(client)
+    assert h["INFY.NS"]["day_change"] == 200.0 and h["INFY.NS"]["day_change_pct"] == 1.35 and t["day_change"] == 200.0
+
+
+def test_the_day_change_uses_the_shares_you_hold_now_after_a_partial_sale(client, monkeypatch):
+    ok(client, symbol="INFY.NS", qty=100, price=100, d="2026-01-05")
+    ok(client, symbol="INFY.NS", side="sell", qty=60, price=110, d="2026-02-05")
+    refresh_with(client, monkeypatch, {"INFY.NS": (20000, date(2026, 12, 29), (19000, date(2026, 12, 28)))})
+    h, _ = holdings(client)
+    assert h["INFY.NS"]["quantity"] == 40 and h["INFY.NS"]["day_change"] == 400.0                # 40 shares x 10.00
+
+
+def test_a_price_you_typed_in_never_claims_a_day_change(client, monkeypatch):
+    ok(client, symbol="INFY.NS")
+    refresh_with(client, monkeypatch, {"INFY.NS": (150000, date(2026, 12, 29), (148000, date(2026, 12, 28)))})
+    assert holdings(client)[0]["INFY.NS"]["day_change"] is not None
+    client.put("/api/live/prices/INFY.NS", json={"price": 1600})
+    h, t = holdings(client)
+    assert h["INFY.NS"]["day_change"] is None and h["INFY.NS"]["prev_close"] is None and t["day_known"] is False and t["day_change"] is None
+
+
+def test_no_previous_close_means_no_claim_not_a_zero(client, monkeypatch):
+    ok(client, symbol="INFY.NS")
+    refresh_with(client, monkeypatch, {"INFY.NS": (150000, date(2026, 12, 29), None)})
+    h, t = holdings(client)
+    assert h["INFY.NS"]["day_change"] is None and h["INFY.NS"]["day_change_pct"] is None and t["day_change"] is None and t["day_known"] is False
+
+
+@pytest.mark.parametrize("prev", [(0, date(2026, 12, 28)), (-5, date(2026, 12, 28)), (148000, date(2026, 12, 29)), (148000, date(2026, 12, 30)), (148000, "2026-12-28"), ("148000", date(2026, 12, 28))])
+def test_a_bad_previous_close_is_ignored_rather_than_trusted(client, monkeypatch, prev):
+    ok(client, symbol="INFY.NS")
+    refresh_with(client, monkeypatch, {"INFY.NS": (150000, date(2026, 12, 29), prev)})
+    h, _ = holdings(client)
+    assert h["INFY.NS"]["day_change"] is None and h["INFY.NS"]["price"] == 1500.0           # the price itself still saved fine
+
+
+def test_the_total_is_only_given_when_every_holding_has_a_day_change(client, monkeypatch):
+    ok(client, symbol="INFY.NS", qty=10, price=100)
+    ok(client, symbol="TCS.NS", qty=10, price=100)
+    refresh_with(client, monkeypatch, {"INFY.NS": (150000, date(2026, 12, 29), (148000, date(2026, 12, 28))),
+                                       "TCS.NS": (300000, date(2026, 12, 29), None)})
+    h, t = holdings(client)
+    assert h["INFY.NS"]["day_change"] == 200.0 and h["TCS.NS"]["day_change"] is None
+    assert t["day_change"] is None and t["day_change_pct"] is None and t["day_known"] is False        # a partial total would mislead
+
+
+def test_a_holding_with_no_price_at_all_has_no_day_change_and_nothing_breaks(client):
+    ok(client, symbol="INFY.NS")
+    h, t = holdings(client)
+    assert h["INFY.NS"]["day_change"] is None and t["day_known"] is False
+
+
+def test_an_empty_portfolio_makes_no_day_change_claim(client):
+    j = client.get("/api/live/holdings").json()
+    assert j["holdings"] == [] and j["totals"]["day_change"] is None and j["totals"]["day_known"] is False
+
+
+def test_a_later_refresh_replaces_the_previous_close(client, monkeypatch):
+    ok(client, symbol="INFY.NS", qty=10, price=100)
+    refresh_with(client, monkeypatch, {"INFY.NS": (150000, date(2026, 12, 29), (148000, date(2026, 12, 28)))})
+    refresh_with(client, monkeypatch, {"INFY.NS": (152000, date(2026, 12, 30), (150000, date(2026, 12, 29)))})
+    h, _ = holdings(client)
+    assert h["INFY.NS"]["price_as_of"] == "2026-12-30" and h["INFY.NS"]["prev_close_as_of"] == "2026-12-29" and h["INFY.NS"]["day_change"] == 200.0
+
+
+def test_the_watchlist_refresh_stores_the_previous_close_too(client, monkeypatch):
+    ok(client, symbol="INFY.NS", qty=10, price=100)
+    client.post("/api/watchlist", json={"symbol": "INFY.NS"})
+    def fake(sym):
+        return 150000, date(2026, 12, 29), (148000, date(2026, 12, 28))
+    monkeypatch.setattr(prices, "fetch_last_two_closes", fake)
+    assert client.post("/api/watchlist/refresh").status_code == 200
+    assert holdings(client)[0]["INFY.NS"]["day_change"] == 200.0                              # one refresh feeds both tabs
+
+
+def test_the_fetcher_reads_the_last_two_closes_and_skips_junk(monkeypatch):
+    import pandas as pd
+    import yfinance as yf
+
+    class T:
+        def __init__(self, s): self.s = s
+        def history(self, **k): return HIST[self.s]
+
+    idx = pd.to_datetime(["2026-12-24", "2026-12-26", "2026-12-28", "2026-12-29"])
+    HIST = {"A": pd.DataFrame({"Close": [10.0, 11.0, 12.5, 13.0]}, index=idx),
+            "B": pd.DataFrame({"Close": [10.0, float("nan"), 12.5, 13.0]}, index=idx),
+            "C": pd.DataFrame({"Close": [13.0]}, index=idx[-1:]),
+            "D": pd.DataFrame({"Close": [0.0, 12.0, 0.0, 13.0]}, index=idx),
+            "E": pd.DataFrame({"Close": []}, index=pd.to_datetime([]))}
+    monkeypatch.setattr(yf, "Ticker", T)
+    assert prices.fetch_last_two_closes("A") == (1300, date(2026, 12, 29), (1250, date(2026, 12, 28)))
+    assert prices.fetch_last_two_closes("B")[2] == (1250, date(2026, 12, 28))                    # a missing bar is skipped, not read as zero
+    assert prices.fetch_last_two_closes("C")[2] is None and prices.fetch_last_two_closes("C")[0] == 1300
+    assert prices.fetch_last_two_closes("D")[2] is None                                          # a zero close is not a usable yesterday
+    with pytest.raises(LookupError):
+        prices.fetch_last_two_closes("E")
+    assert prices.fetch_latest_close.__name__ == "fetch_latest_close"

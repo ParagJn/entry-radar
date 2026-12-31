@@ -69,7 +69,7 @@ def test_sqlite_foreign_keys_pragma_is_on():
 
 def test_migration_matches_schema_py():
     db.upgrade()
-    assert db.current_revision() == db.head_revision() == "0004"
+    assert db.current_revision() == db.head_revision() == "0005"
     assert db.schema_diff() == []
 
 
@@ -80,7 +80,7 @@ def test_upgrade_is_idempotent_and_cli_works(capsys):
     assert main(["upgrade"]) == 0
     assert main(["check"]) == 0
     assert main(["current"]) == 0
-    assert "0004" in capsys.readouterr().out
+    assert "0005" in capsys.readouterr().out
     assert main(["nope"]) == 2
 
 
@@ -110,7 +110,7 @@ def test_live_tables_use_integer_paise_never_float_or_numeric():
 
 def test_migration_0002_up_and_down_on_sqlite():
     db.upgrade()
-    assert db.current_revision() == "0004"
+    assert db.current_revision() == "0005"
     from alembic import command
     command.downgrade(db.migrate.alembic_config(), "0002")
     with db.connection() as conn:
@@ -150,15 +150,16 @@ def test_migration_0003_screen_history_up_and_down_keeps_older_data():
         names = set(sa.inspect(conn).get_table_names())
         repo.add_watch(conn, "local", "KROSS.NS", "kept")
     assert {"screen_runs", "screen_run_payloads"} <= names
+    command.downgrade(db.migrate.alembic_config(), "0004")
     command.downgrade(db.migrate.alembic_config(), "0003")
     command.downgrade(db.migrate.alembic_config(), "0002")
     assert db.current_revision() == "0002"
     with db.connection() as conn:
         names = set(sa.inspect(conn).get_table_names())
-        assert len(repo.list_watchlist(conn, "local")) == 1                      # nothing else was touched
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM watchlist_items")).scalar() == 1      # plain SQL: this is a rolled-back database                      # nothing else was touched
     assert not ({"screen_runs", "screen_run_payloads"} & names) and {"live_txns", "analyses", "watchlist_items"} <= names
     db.upgrade()
-    assert db.current_revision() == "0004" and db.schema_diff() == []
+    assert db.current_revision() == "0005" and db.schema_diff() == []
 
 
 def test_screen_history_json_columns_are_jsonb_on_postgres_only():
@@ -173,14 +174,15 @@ def test_migration_0004_signals_up_and_down_keeps_older_data():
     with db.connection() as conn:
         assert "signals" in set(sa.inspect(conn).get_table_names())
         repo.add_watch(conn, "local", "KROSS.NS", "kept")
+    command.downgrade(db.migrate.alembic_config(), "0004")
     command.downgrade(db.migrate.alembic_config(), "0003")
     assert db.current_revision() == "0003"
     with db.connection() as conn:
         names = set(sa.inspect(conn).get_table_names())
-        assert len(repo.list_watchlist(conn, "local")) == 1
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM watchlist_items")).scalar() == 1      # plain SQL: this is a rolled-back database
     assert "signals" not in names and {"screen_runs", "screen_run_payloads", "live_txns", "analyses"} <= names
     db.upgrade()
-    assert db.current_revision() == "0004" and db.schema_diff() == []
+    assert db.current_revision() == "0005" and db.schema_diff() == []
 
 
 def test_signals_table_rejects_a_bad_status_a_non_positive_price_and_a_duplicate():
@@ -199,3 +201,39 @@ def test_signals_table_rejects_a_bad_status_a_non_positive_price_and_a_duplicate
         except sa.exc.IntegrityError:
             continue
         raise AssertionError(f"accepted {bad}")
+
+
+def test_migration_0005_adds_the_previous_close_and_keeps_every_saved_price():
+    import datetime as dt
+    from alembic import command
+    from app.db import live_repo
+    db.upgrade()
+    with db.connection() as conn:
+        live_repo.upsert_quote(conn, "INFY.NS", 150_050, dt.date(2026, 12, 29), "yahoo", prev_price_paise=149_000, prev_as_of=dt.date(2026, 12, 26))
+    command.downgrade(db.migrate.alembic_config(), "0004")                     # the old shape: no previous-close columns
+    assert db.current_revision() == "0004"
+    with db.connection() as conn:
+        cols = {c["name"] for c in sa.inspect(conn).get_columns("price_quotes")}
+        got = conn.execute(sa.text("SELECT price_paise, as_of FROM price_quotes WHERE symbol='INFY.NS'")).one()
+    assert "prev_price_paise" not in cols and got[0] == 150_050 and str(got[1]) == "2026-12-29"           # the price survived the roll-back
+    db.upgrade()
+    assert db.current_revision() == "0005" and db.schema_diff() == []
+    with db.connection() as conn:
+        again = live_repo.get_quotes(conn)["INFY.NS"]
+    assert again["price_paise"] == 150_050 and again["prev_price_paise"] is None      # old rows simply have no previous close until the next refresh
+
+
+def test_the_previous_close_must_be_positive_when_present():
+    import datetime as dt
+    db.upgrade()
+    from app.db.schema import price_quotes
+    base = dict(symbol="X.NS", price_paise=100, as_of=dt.date(2026, 1, 2), source="yahoo", fetched_at=dt.datetime.now(dt.timezone.utc))
+    with db.connection() as conn:
+        conn.execute(price_quotes.insert().values(**base, prev_price_paise=None))
+        conn.execute(price_quotes.insert().values(**{**base, "symbol": "Y.NS"}, prev_price_paise=95))
+    try:
+        with db.connection() as conn:
+            conn.execute(price_quotes.insert().values(**{**base, "symbol": "Z.NS"}, prev_price_paise=0))
+    except sa.exc.IntegrityError:
+        return
+    raise AssertionError("a zero previous close was accepted")

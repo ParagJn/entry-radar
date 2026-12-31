@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img">
+  <title>Short-term</title>
+  <!-- speed lines -->
+  <g stroke="#6f9bd1" stroke-width="2" stroke-linecap="round" fill="none">
+    <path d="M2.5 19h6.5"/><path d="M1.5 24.5h7.5" opacity=".8"/><path d="M3.5 30h5.5" opacity=".6"/>
+  </g>
+  <!-- stopwatch: crown, stem, side button, body -->
+  <rect x="19.5" y="1.5" width="9" height="4.2" rx="1.6" fill="#1f4f94"/>
+  <rect x="22" y="5.4" width="4" height="3.6" fill="#1f4f94"/>
+  <rect x="33.6" y="8.2" width="6.4" height="3.6" rx="1.3" fill="#1f4f94" transform="rotate(42 36.8 10)"/>
+  <circle cx="24" cy="25" r="15.8" fill="#1f4f94"/>
+  <circle cx="24" cy="25" r="12.3" fill="#fff"/>
+  <!-- clock ticks -->
+  <g stroke="#1f4f94" stroke-width="1.8" stroke-linecap="round">
+    <path d="M24 13.6v2.4"/><path d="M15.4 17.6l1.6 1.9"/><path d="M12.6 25.6l2.4-.4"/>
+  </g>
+  <!-- candles: a rising run with one red -->
+  <g stroke-linecap="round">
+    <path d="M16.6 25.6v7" stroke="#2f9e44" stroke-width="1.3"/><rect x="15.1" y="27.4" width="3" height="4.4" rx=".6" fill="#2f9e44"/>
+    <path d="M21 22.4v10.2" stroke="#2f9e44" stroke-width="1.3"/><rect x="19.5" y="24.4" width="3" height="5.4" rx=".6" fill="#2f9e44"/>
+    <path d="M25.4 21v11" stroke="#e5381f" stroke-width="1.3"/><rect x="23.9" y="23.6" width="3" height="5.6" rx=".6" fill="#e5381f"/>
+    <path d="M29.8 15.8v10.4" stroke="#2f9e44" stroke-width="1.3"/><rect x="28.3" y="18" width="3" height="6.2" rx=".6" fill="#2f9e44"/>
+  </g>
+  <!-- swoosh: red run-in, green run-out -->
+  <path d="M5.5 38.4C9 45 18 46.6 30 44.6l-1-3.7c-9 1.4-15.6.6-19.5-4.9z" fill="#e5381f"/>
+  <path d="M26 44.6c9.4-1.2 16-7.4 17.6-17.2l3.2 1.4-3.6-9-6.9 6.6 3.1 1.2c-1.5 8-6.6 13-14.6 14.4z" fill="#34a02c"/>
+</svg>

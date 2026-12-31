@@ -4,7 +4,7 @@ import {
   refreshLivePrices, setLivePrice,
 } from '../api'
 import { errMessage, useLoad, type LoadState } from '../hooks'
-import { DASH, fmtDate } from '../lib'
+import { DASH, fmtDate, fmtDateShort } from '../lib'
 import { ConfirmButton, Field, InlineError, Notice, SkeletonRows } from '../components/ui'
 import Help from '../components/lab/Help'
 import { EditTxnForm } from './Forms'
@@ -99,6 +99,21 @@ function SetPrice({ symbol, onDone, onCancel }: { symbol: string; onDone: () => 
   )
 }
 
+/** How a holding is taxed today, shown with two custom icons that live in public/icons: a mountain path to a flag = long-term, a stopwatch
+ *  with candles = still short-term (with the days left). The shapes differ as well as the colours, and the words stay in the tooltip and for screen readers. */
+export const TERM_ICON = { long: '/icons/term-long.svg', short: '/icons/term-short.svg' } as const
+
+function TermIcon({ lt, daysToGo }: { lt: { text: string; now: boolean; note: string | null }; daysToGo: number | null }) {
+  const long = lt.now
+  const label = long ? 'Long-term: held long enough for the lower long-term tax rate' : `Short-term: ${lt.text.toLowerCase()}`
+  return (
+    <span className={`term term-${long ? 'long' : 'short'}`} title={`${lt.text}${lt.note ? `. ${lt.note}` : ''}`} role="img" aria-label={`${label}${lt.note ? `. ${lt.note}` : ''}`}>
+      <img className="term-img" src={long ? TERM_ICON.long : TERM_ICON.short} width={28} height={28} alt="" aria-hidden="true" draggable={false} />
+      {!long && daysToGo != null && <span className="term-days tnum">{daysToGo}d</span>}
+    </span>
+  )
+}
+
 function PriceCell({ h, onChanged }: { h: LiveHolding; onChanged: () => void }) {
   const [editing, setEditing] = useState(false)
   if (editing) return <SetPrice symbol={h.symbol} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); onChanged() }} />
@@ -137,6 +152,7 @@ export function HoldingsCard({ hold, onChanged, onSell }: { hold: LoadState<Hold
     }
   }
   const failed = (results ?? []).filter((r) => !r.ok)
+  const tot = hold.data?.totals
   return (
     <section className="card" aria-labelledby="lh-h">
       <div className="card-head">
@@ -146,6 +162,15 @@ export function HoldingsCard({ hold, onChanged, onSell }: { hold: LoadState<Hold
         </div>
         <button type="button" className="btn btn-ghost btn-sm" disabled={refreshing || rows.length === 0} onClick={() => void refresh()}>{refreshing ? 'Refreshing' : 'Refresh prices'}</button>
       </div>
+      {rows.length > 0 && tot && (
+        <p className={`day-line ${tot.day_known ? tone(tot.day_change) : ''}`} aria-live="polite">
+          {tot.day_known && tot.day_change != null ? (
+            <><b>Since yesterday&rsquo;s close:</b> <span className="tnum">{fmtRsSigned(tot.day_change)}</span> <span className="tnum">({fmtPctSigned(tot.day_change_pct)})</span> <span className="muted tiny">across all your holdings</span></>
+          ) : (
+            <span className="muted"><b>Since yesterday&rsquo;s close:</b> {DASH} <span className="tiny">Press Refresh prices. A price you typed in, or a share with no previous close, has no yesterday, so no total is shown.</span></span>
+          )}
+        </p>
+      )}
       {refreshError && <InlineError title="Could not refresh prices." message={refreshError} onRetry={() => void refresh()} />}
       {failed.length > 0 && (
         <div className="notice notice-info" role="status">
@@ -169,9 +194,10 @@ export function HoldingsCard({ hold, onChanged, onSell }: { hold: LoadState<Hold
                 <th scope="col" className="num" title="What each share cost you on average, fees included.">Average cost</th>
                 <th scope="col" className="num">Price</th>
                 <th scope="col" className="num">Value</th>
+                <th scope="col" className="num" title="What this holding gained or lost between the close before the latest one and the latest close, on the shares you hold now. Needs a Yahoo price: a price you typed in has no yesterday.">Since yesterday</th>
                 <th scope="col" className="num">Unrealized</th>
                 <th scope="col" title="How much of the unrealized result is on shares held 12 months or less (short) and more (long).">Short / long</th>
-                <th scope="col">Long-term</th>
+                <th scope="col" title="Mountain and flag = long-term (held more than the holding period). Stopwatch = still short-term, with the days left until it turns long-term.">Term</th>
                 <th scope="col"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -198,6 +224,15 @@ export function HoldingsCard({ hold, onChanged, onSell }: { hold: LoadState<Hold
                       <td className="num">{fmtRs(h.avg_cost)}</td>
                       <td className="num"><PriceCell h={h} onChanged={onChanged} /></td>
                       <td className="num">{h.value != null ? fmtRs(h.value) : DASH}</td>
+                      <td className={`num ${tone(h.day_change)}`}>
+                        {h.day_change != null ? (
+                          <>
+                            {fmtRsSigned(h.day_change)}
+                            <div className="tiny">{fmtPctSigned(h.day_change_pct)}</div>
+                            <div className="tiny muted" title={`Latest close ${fmtDate(h.price_as_of)} against ${fmtDate(h.prev_close_as_of)}`}>vs {fmtRs(h.prev_close)} on {fmtDateShort(h.prev_close_as_of).replace(' ', '\u00a0')}</div>
+                          </>
+                        ) : <span className="muted" title={h.price_source === 'manual' ? 'A price you typed in has no previous close.' : 'Press Refresh prices to get yesterday\u2019s close.'}>{DASH}</span>}
+                      </td>
                       <td className={`num strong ${tone(h.unrealized)}`}>
                         {h.unrealized != null ? fmtRs(h.unrealized) : DASH}
                         <div className="tiny">{h.unrealized_pct != null ? fmtPctSigned(h.unrealized_pct) : ''}</div>
@@ -210,15 +245,15 @@ export function HoldingsCard({ hold, onChanged, onSell }: { hold: LoadState<Hold
                           </>
                         )}
                       </td>
-                      <td>
-                        {lt.now ? <span className="chip chip-info">{lt.text}</span> : <span>{lt.text}</span>}
+                      <td className="term-cell">
+                        <TermIcon lt={lt} daysToGo={h.lots.length ? [...h.lots].sort((a, b) => (a.buy_date < b.buy_date ? -1 : 1))[0].days_to_long_term : null} />
                         {lt.note && <div className="tiny muted">{lt.note}</div>}
                       </td>
                       <td className="act-cell"><button type="button" className="btn btn-ghost btn-sm" onClick={() => onSell(h)}>Record a sale</button></td>
                     </tr>
                     {isOpen && (
                       <tr className="lots-row">
-                        <td colSpan={9}>
+                        <td colSpan={10}>
                           <table className="data lots-table" aria-label={`Lots of ${h.symbol}`}>
                             <thead>
                               <tr>
@@ -603,7 +638,7 @@ export function TransactionsCard({ txns, onChanged }: { txns: LoadState<LiveTxn[
                   </tr>
                   {t.notes && editing !== t.id && <tr className="note-row"><td colSpan={9} className="muted tiny">Note: {t.notes}</td></tr>}
                   {editing === t.id && (
-                    <tr className="form-row"><td colSpan={9}><EditTxnForm t={t} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged() }} /></td></tr>
+                    <tr className="form-row"><td colSpan={10}><EditTxnForm t={t} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged() }} /></td></tr>
                   )}
                 </Fragment>
               ))}

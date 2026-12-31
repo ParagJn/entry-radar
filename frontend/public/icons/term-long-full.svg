@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img">
+  <title>Long-term</title>
+  <defs>
+    <linearGradient id="tl-sun" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fcd25a"/><stop offset="1" stop-color="#f6a23a"/></linearGradient>
+    <linearGradient id="tl-far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fbbe3"/><stop offset="1" stop-color="#bcd8ef"/></linearGradient>
+  </defs>
+  <circle cx="24" cy="17" r="13" fill="url(#tl-sun)"/>
+  <!-- far hills, then the main peak -->
+  <path d="M2 38.5 14 23.2l5.6 6.4 7.4-9.4L45.6 38.5z" fill="url(#tl-far)"/>
+  <path d="M8.6 40.6 24 10.4l15.4 30.2z" fill="#1f4f94"/>
+  <path d="M24 10.4l4.6 9-4.4-2.2-3.4 2z" fill="#3b73b8"/>
+  <!-- winding path to the summit -->
+  <path d="M15.2 40.2c7.4-1.6 14.4-4 12.2-8.2-1.6-3.2-8.2-2.4-6.6-6.6 1.2-3 6.4-2.6 4.4-8.2" fill="none" stroke="#f3e6c8" stroke-width="2.7" stroke-linecap="round"/>
+  <!-- flag -->
+  <path d="M24 10.6V1.8" stroke="#1f4f94" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M24.4 2.2l8 2.6-8 2.9z" fill="#e5381f"/>
+  <!-- swoosh -->
+  <path d="M5.5 38.4C9 45 18 46.6 30 44.6l-1-3.7c-9 1.4-15.6.6-19.5-4.9z" fill="#e5381f"/>
+  <path d="M26 44.6c9.4-1.2 16-7.4 17.6-17.2l3.2 1.4-3.6-9-6.9 6.6 3.1 1.2c-1.5 8-6.6 13-14.6 14.4z" fill="#34a02c"/>
+</svg>

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import EChart, { type EChartHandle } from './EChart'
 import type { AnalysisResult, FlagType } from '../types'
 import { advance, clampIndex, dayReadout, fmtDate, fmtPx, replayStart, SPEEDS, STANCE_LABEL, STATE_LABEL, FLAG_META } from '../lib'
-import { baseOption, buildModel, buildSeries, CHART_H, FLAG_TYPES, type DynState } from '../charts/mainModel'
+import { baseOption, buildModel, buildSeries, chartHeight, FLAG_TYPES, type DynState } from '../charts/mainModel'
+import { readingAt, readingText, SD } from '../charts/supplyDemand'
 import { StateChip, StanceChip } from './Chips'
 import BreakoutStrip from './BreakoutStrip'
 
@@ -10,7 +11,7 @@ interface Props {
   result: AnalysisResult
 }
 
-type EChartsInstance = { setOption: (o: unknown, opts?: unknown) => void; getOption: () => { dataZoom?: { startValue?: number; endValue?: number }[] } }
+type EChartsInstance = { setOption: (o: unknown, opts?: unknown) => void; getOption: () => { dataZoom?: { startValue?: number; endValue?: number }[]; grid?: unknown[] } }
 
 export default function MainChart({ result }: Props) {
   const model = useMemo(() => buildModel(result), [result])
@@ -23,11 +24,30 @@ export default function MainChart({ result }: Props) {
   const [showLevels, setShowLevels] = useState(true)
   const [showFlags, setShowFlags] = useState(true)
   const [showBreakouts, setShowBreakouts] = useState(true)
+  const [showSd, setShowSd] = useState(() => { try { return localStorage.getItem('entry-radar.show-sd') !== '0' } catch { return true } })
+  const sdOn = showSd && model.sd.available
+  const zoomRef = useRef<{ startValue: number; endValue: number } | null>(null)
   // Latest replay/toggle state, so it can be re-applied whenever the chart reapplies its base option.
-  const dynRef = useRef<Omit<DynState, 'span'>>({ reveal: null, showMA: true, showLevels: true, showFlags: true, showBreakouts: true })
+  const dynRef = useRef<Omit<DynState, 'span'>>({ reveal: null, showMA: true, showLevels: true, showFlags: true, showBreakouts: true, showSd: sdOn })
+  // Child effects (the chart re-applying its option) run before this component's own effects, so the pane flag must already be right
+  // at render time. Otherwise the chart can be handed pane series while it has no pane, which ECharts rejects.
+  dynRef.current.showSd = sdOn
 
   // Static option: built once per dataset. Everything that changes is merged by series id.
-  const option = useMemo(() => baseOption(model, () => revealRef.current), [model])
+  const option = useMemo(() => baseOption(model, () => revealRef.current, { sd: sdOn, zoom: zoomRef.current }), [model, sdOn])
+  // Remember where the person has zoomed to, so switching the pane on or off does not throw it away.
+  useEffect(() => {
+    const c = chartRef.current?.instance() as unknown as { on: (e: string, f: () => void) => void; off: (e: string, f: () => void) => void; getOption: () => { dataZoom?: { startValue?: number; endValue?: number }[] } } | null | undefined
+    if (!c) return
+    const grab = () => {
+      const dz = c.getOption().dataZoom?.[0]
+      if (dz?.startValue != null && dz?.endValue != null) zoomRef.current = { startValue: dz.startValue, endValue: dz.endValue }
+    }
+    c.on('datazoom', grab)
+    return () => c.off('datazoom', grab)
+  }, [model, sdOn])
+  useEffect(() => { zoomRef.current = null }, [model])
+  const toggleSd = (v: boolean) => { setShowSd(v); try { localStorage.setItem('entry-radar.show-sd', v ? '1' : '0') } catch { /* private window: the choice is just not remembered */ } }
   const first = replayStart(model.bars.length)
   const last = model.last
 
@@ -37,8 +57,11 @@ export default function MainChart({ result }: Props) {
     (dyn: Omit<DynState, 'span'>) => {
       const c = inst()
       if (!c) return
+      // The pane's series only make sense when the chart really has the pane's grid, whatever the flag says at this instant.
+      const grids = (c.getOption() as { grid?: unknown[] }).grid
+      const hasPane = Array.isArray(grids) && grids.length >= 3
       // Series are merged by id (notMerge false); axes, zoom and tooltip are never rebuilt.
-      c.setOption({ series: buildSeries(model, { ...dyn, span: [model.dates[0], model.dates[last]] }) }, { notMerge: false, lazyUpdate: true })
+      c.setOption({ series: buildSeries(model, { ...dyn, showSd: dyn.showSd && hasPane, span: [model.dates[0], model.dates[last]] }) }, { notMerge: false, lazyUpdate: true })
     },
     [model, last],
   )
@@ -46,9 +69,9 @@ export default function MainChart({ result }: Props) {
   // Push dynamic state to the chart whenever it changes (integer index, toggles).
   useEffect(() => {
     revealRef.current = reveal
-    dynRef.current = { reveal, showMA, showLevels, showFlags, showBreakouts }
+    dynRef.current = { reveal, showMA, showLevels, showFlags, showBreakouts, showSd: sdOn }
     apply(dynRef.current)
-  }, [reveal, showMA, showLevels, showFlags, showBreakouts, apply])
+  }, [reveal, showMA, showLevels, showFlags, showBreakouts, sdOn, apply])
   // The chart calls this each time it (re)applies the base option, so toggles and replay survive it.
   const onApplied = useCallback(() => apply(dynRef.current), [apply])
 
@@ -143,13 +166,17 @@ export default function MainChart({ result }: Props) {
           <Toggle label="Levels" on={showLevels} set={setShowLevels} />
           <Toggle label="Flags" on={showFlags} set={setShowFlags} />
           <Toggle label="Breakouts" on={showBreakouts} set={setShowBreakouts} />
+          {model.sd.available && <Toggle label="Supply and demand" on={showSd} set={toggleSd} />}
         </div>
       </div>
 
       <div className="chart-wrap">
-        <EChart ref={chartRef} option={option} onApplied={onApplied} style={{ height: CHART_H, width: '100%' }} ariaLabel="Price chart" />
+        <EChart ref={chartRef} option={option} onApplied={onApplied} style={{ height: chartHeight(sdOn), width: '100%' }} ariaLabel={sdOn ? 'Price chart with volume and an estimate of buying and selling pressure' : 'Price chart'} />
         {!model.hasOhlc && <span className="chip chip-quiet chart-note">Close prices only, so this is a line rather than candles</span>}
       </div>
+
+      {sdOn && <SdNote model={model} idx={reveal ?? last} />}
+      {showSd && !model.sd.available && model.sd.reason && <p className="sd-note muted tiny">Supply and demand pane is off: {model.sd.reason}</p>}
 
       <ul className="flag-legend" aria-label="Flag legend">
         {FLAG_TYPES.filter((t) => counts.has(t)).map((t) => (
@@ -214,6 +241,23 @@ export default function MainChart({ result }: Props) {
         </div>
       </div>
     </section>
+  )
+}
+
+function SdNote({ model, idx }: { model: ReturnType<typeof buildModel>; idx: number }) {
+  const r = readingAt(model.sd, idx)
+  return (
+    <div className="sd-note" role="note">
+      <p className="sd-reading">
+        <b>Supply and demand</b> <span className="sd-est">estimate</span>
+        {r ? <> {readingText(r)}</> : <span className="muted"> Not enough days yet for a reading at this point.</span>}
+      </p>
+      <p className="muted tiny">
+        Green bars above the line are the part of each day&apos;s volume that looks like buying, red bars below it the part that looks like selling. Each day&apos;s volume is split by where the
+        close landed between that day&apos;s low and high (close near the high = mostly buyers). The black line is demand&apos;s share of the last {SD.window} sessions, 50% being balanced.
+        It is an estimate from prices and volume, not a record of real orders, which Yahoo does not provide.
+      </p>
+    </div>
   )
 }
 

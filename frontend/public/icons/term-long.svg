@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img">
+  <title>Long-term</title>
+  <circle cx="16" cy="13.5" r="9.2" fill="#f8b940"/>
+  <path d="M2.6 29 16 6.8 29.4 29z" fill="#1f4f94"/>
+  <path d="M10.4 29c7.6-1.2 11.6-3.6 9.6-7-1.6-2.8-7.2-2.4-5.2-6.4 1-2 3.6-1.8 2.4-5.2" fill="none" stroke="#f3e6c8" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M16 6.8V1.6" stroke="#1f4f94" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M16.4 1.9l6 2.1-6 2.3z" fill="#e5381f"/>
+</svg>

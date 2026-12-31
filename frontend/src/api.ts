@@ -287,7 +287,7 @@ export async function savedScreenTradingView(id: string): Promise<{ text: string
 // ---------- signals ----------
 export const SCAN_TIMEOUT_MS = 170_000
 
-export async function scanSignals(scope: 'watchlist' | 'nifty100' | 'both', amount: number, signal?: AbortSignal): Promise<ScanResult> {
+export async function scanSignals(scope: 'watchlist' | 'nifty100' | 'both' | 'midsmall', amount: number, signal?: AbortSignal): Promise<ScanResult> {
   return handle<ScanResult>(await request('/api/signals/scan', jsonInit('POST', { scope, amount, record: true }, signal)))
 }
 export async function signalLedger(status: 'all' | 'active' | 'pending' | 'open' | 'closed', amount: number, signal?: AbortSignal): Promise<Ledger> {

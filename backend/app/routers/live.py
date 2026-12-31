@@ -447,7 +447,8 @@ def refresh_prices(conn: deps.Conn, owner: deps.Owner):
     out = []
     for r in outcome:
         if r["ok"]:
-            live_repo.upsert_quote(conn, r["symbol"], r["price_paise"], r["as_of"], "yahoo")
+            live_repo.upsert_quote(conn, r["symbol"], r["price_paise"], r["as_of"], "yahoo",
+                                prev_price_paise=r.get("prev_price_paise"), prev_as_of=r.get("prev_as_of"))
         out.append({"symbol": r["symbol"], "ok": r["ok"], "price": R(r["price_paise"]), "as_of": r["as_of"],
                     "message": r["message"]})
     return {"results": out}

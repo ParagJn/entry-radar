@@ -5,6 +5,7 @@ import type { AnalysisResult, AnalyzeForm } from './types'
 import InputPanel from './components/InputPanel'
 import Verdict from './components/Verdict'
 import MainChart from './components/MainChart'
+import ZoneWidget from './components/ZoneWidget'
 import { DeliveryDeals, RiskBreakdown, SwingMap } from './components/Secondary'
 import { EntriesTable, ExitsTable, TradeLog } from './components/Tables'
 import AiRead from './components/AiRead'
@@ -224,6 +225,7 @@ export default function App() {
             <ErrorBoundary label="Verdict" resetKey={result}><Verdict result={result} /></ErrorBoundary>
             <CoachSlot id="verdict" />
             <ErrorBoundary label="Main chart" resetKey={result}><MainChart result={result} /></ErrorBoundary>
+            <ErrorBoundary label="Demand and supply zones" resetKey={result}><ZoneWidget result={result} /></ErrorBoundary>
             <CoachSlot id="chart_story" />
             <CoachSlot id="chart_reading"><ChartLegend /></CoachSlot>
             {result.meta.has_delivery || result.meta.has_deals ? (

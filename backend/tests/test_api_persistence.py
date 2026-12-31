@@ -328,9 +328,9 @@ def test_watchlist_refresh_all_uses_latest_close_and_survives_one_failure(client
     def fake(sym):
         if sym == "BBB.NS":
             raise RuntimeError("yahoo down")
-        return 12345, date(2026, 12, 22)
+        return 12345, date(2026, 12, 22), None
 
-    monkeypatch.setattr(prices, "fetch_latest_close", fake)
+    monkeypatch.setattr(prices, "fetch_last_two_closes", fake)
     r = client.post("/api/watchlist/refresh")
     assert r.status_code == 200
     body = r.json()

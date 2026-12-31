@@ -2,6 +2,7 @@ import type { AnalysisResult, Bar, Flag, FlagType, Levels, TimelineRow } from '.
 import { alignTimeline, FLAG_META } from '../lib'
 import { ACCENT, BODY, DOWN, FAINT, INK, MUTED, UP } from '../echarts'
 import { findBreakouts, outcomeOf, upTo as breakoutsUpTo, type Breakout } from './breakouts'
+import { computeSupplyDemand, type SupplyDemand } from './supplyDemand'
 
 export interface ScatterPt {
   idx: number
@@ -26,6 +27,8 @@ export interface ChartModel {
   flagsByIdx: Map<number, Flag[]>
   timeline: (TimelineRow | null)[]
   breakouts: Breakout[]
+  /** Estimated buying and selling pressure per day (see supplyDemand.ts). */
+  sd: SupplyDemand
   levels: Levels
   yMin: number
   yMax: number
@@ -103,6 +106,7 @@ export function buildModel(r: AnalysisResult): ChartModel {
     vol, flagPts, flagsByIdx,
     timeline: alignTimeline(bars, r.timeline),
     breakouts: findBreakouts(bars),
+    sd: computeSupplyDemand(bars, hasOhlc, hasVol),
     levels: r.levels,
     yMin, yMax,
     last: bars.length - 1,
@@ -116,6 +120,8 @@ export interface DynState {
   showLevels: boolean
   showFlags: boolean
   showBreakouts: boolean
+  /** The supply and demand pane is on (and available). */
+  showSd: boolean
   /** visible span (dates) used to size the shaded bands */
   span: [string, string]
 }
@@ -124,6 +130,10 @@ const slice = <T,>(a: T[], n: number) => a.slice(0, n + 1)
 
 /** Fixed chart height (px). The label layout below needs it to turn prices into pixel rows. */
 export const CHART_H = 560
+/** The supply and demand pane sits under the volume pane: a gap, then the pane. Price and volume keep their pixel positions either way. */
+const SD_GAP = 18
+const SD_PANE_H = 112
+export const chartHeight = (sd: boolean): number => CHART_H + (sd ? SD_GAP + SD_PANE_H : 0)
 const GRID_TOP = 14
 const GRID_BOTTOM_NO_VOL = 64
 export const GRID_LEFT = 58
@@ -334,6 +344,21 @@ export function buildSeries(m: ChartModel, s: DynState) {
       }),
     })
   }
+  if (s.showSd && m.sd.available) {
+    const dem = slice(m.sd.demand, n)
+    const sup = slice(m.sd.supply, n)
+    const share = slice(m.sd.share, n)
+    out.push(
+      { id: 'sd-demand', type: 'bar', xAxisIndex: 2, yAxisIndex: 2, stack: 'sd', barMaxWidth: 10, silent: true, data: dem.map((v) => (v == null ? '-' : v)),
+        itemStyle: { color: rgba(UP, 0.55), borderRadius: [2, 2, 0, 0] },
+        markLine: { silent: true, symbol: 'none', animation: false, data: [{ yAxis: 0 }], lineStyle: { color: '#94a3b8', width: 1 }, label: { show: false } } },
+      { id: 'sd-supply', type: 'bar', xAxisIndex: 2, yAxisIndex: 2, stack: 'sd', barMaxWidth: 10, silent: true, data: sup.map((v) => (v == null ? '-' : -v)),
+        itemStyle: { color: rgba(DOWN, 0.55), borderRadius: [0, 0, 2, 2] } },
+      { id: 'sd-share', type: 'line', xAxisIndex: 2, yAxisIndex: 3, showSymbol: false, silent: true, connectNulls: false, z: 5, data: share.map((v) => (v == null ? '-' : Math.round(v * 10) / 10)),
+        lineStyle: { width: 1.8, color: INK },
+        markLine: { silent: true, symbol: 'none', animation: false, data: [{ yAxis: 50 }], lineStyle: { color: '#475569', width: 1, type: [4, 4] }, label: { show: false } } },
+    )
+  }
   for (const t of FLAG_TYPES) {
     const meta = FLAG_META[t]
     out.push({
@@ -368,10 +393,18 @@ export function tooltipHtml(m: ChartModel, date: string, upTo: number): string {
     ${m.hasOhlc ? row('Open', fx(b.open)) + row('High', fx(b.high)) + row('Low', fx(b.low)) : ''}
     ${row('Close', fx(b.close))}
     ${b.volume != null ? row('Volume', b.volume.toLocaleString('en-IN')) : ''}
+    ${sdTipRow(m, i, row)}
     ${b.vol_ratio != null ? row('Volume vs 20-day avg', `${b.vol_ratio.toFixed(2)}x`, b.vol_ratio >= 3 ? ACCENT : INK) : ''}
     ${b.delivery_pct != null ? row('Delivery', `${b.delivery_pct.toFixed(1)}%`) : ''}
     ${b.bulk_cr != null && b.bulk_cr > 0 ? row('Bulk buying', `Rs ${b.bulk_cr} cr`, '#0f766e') : ''}
     ${flags}${breakoutTip(m, i, upTo)}</div>`
+}
+
+function sdTipRow(m: ChartModel, i: number, row: (k: string, v: string, c?: string) => string): string {
+  const d = m.sd.demand[i], u = m.sd.supply[i]
+  if (!m.sd.available || d == null || u == null || d + u <= 0) return ''
+  const dp = Math.round((d / (d + u)) * 100)
+  return row('Buying / selling (estimate)', `${dp}% / ${100 - dp}%`)
 }
 
 function breakoutTip(m: ChartModel, i: number, n: number): string {
@@ -388,14 +421,25 @@ function esc(s: string) {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string)
 }
 
-export function baseOption(m: ChartModel, getReveal: () => number | null) {
+export interface BaseOptions {
+  /** Add the supply and demand pane (only honoured when the data supports it). */
+  sd?: boolean
+  /** Keep this zoom window (category indexes) when the option is rebuilt, for example after the pane is switched on or off. */
+  zoom?: { startValue: number; endValue: number } | null
+}
+
+export function baseOption(m: ChartModel, getReveal: () => number | null, opts: BaseOptions = {}) {
+  const sdOn = !!opts.sd && m.sd.available && m.hasVol
+  const zoom = opts.zoom && Number.isFinite(opts.zoom.startValue) && Number.isFinite(opts.zoom.endValue) ? { startValue: Math.max(0, Math.round(opts.zoom.startValue)), endValue: Math.min(m.last, Math.round(opts.zoom.endValue)) } : null
   const hasVol = m.hasVol
   const gp = priceGrid(hasVol)
   const GRID_RIGHT = rightMargin(m.levels, m.timeline.reduce<number | null>((acc, r) => (r && r.stop != null ? r.stop : acc), null))
+  const volTop = CHART_H * 0.74, volH = CHART_H * 0.12
   const grids = hasVol
     ? [
         { left: GRID_LEFT, right: GRID_RIGHT, top: gp.top, height: gp.height },
-        { left: GRID_LEFT, right: GRID_RIGHT, top: '74%', height: '12%' },
+        { left: GRID_LEFT, right: GRID_RIGHT, top: volTop, height: volH },
+        ...(sdOn ? [{ left: GRID_LEFT, right: GRID_RIGHT, top: volTop + volH + SD_GAP, height: SD_PANE_H }] : []),
       ]
     : [{ left: GRID_LEFT, right: GRID_RIGHT, top: gp.top, height: gp.height }]
   const axisLabel = { color: MUTED, fontSize: 11, fontFamily: "'IBM Plex Sans', sans-serif" }
@@ -420,6 +464,17 @@ export function baseOption(m: ChartModel, getReveal: () => number | null) {
       axisLabel: { ...axisLabel, formatter: (v: number) => (v >= 1e5 ? `${(v / 1e5).toFixed(0)}L` : v >= 1e3 ? `${(v / 1e3).toFixed(0)}K` : String(v)) },
       axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false },
     })
+  if (sdOn) {
+    const big = (v: number) => { const a = Math.abs(v); return a >= 1e5 ? `${(a / 1e5).toFixed(0)}L` : a >= 1e3 ? `${(a / 1e3).toFixed(0)}K` : String(Math.round(a)) }
+    yAxes.push(
+      // left: estimated buying (up) and selling (down), in shares
+      { type: 'value', gridIndex: 2, position: 'left', splitNumber: 2, axisLabel: { ...axisLabel, formatter: big }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false },
+        axisPointer: { label: { formatter: (p: { value: number | string }) => big(Number(p.value)) } } },
+      // right: demand's share of volume over the last 20 sessions, 0 to 100
+      { type: 'value', gridIndex: 2, position: 'right', min: 0, max: 100, interval: 50, axisLabel: { ...axisLabel, formatter: (v: number) => `${v}%` }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false },
+        axisPointer: { label: { formatter: (p: { value: number | string }) => `${Math.round(Number(p.value))}%` } } },
+    )
+  }
   const xi = grids.map((_, i) => i)
   return {
     animation: false,
@@ -443,15 +498,15 @@ export function baseOption(m: ChartModel, getReveal: () => number | null) {
       },
     },
     dataZoom: [
-      { type: 'inside', xAxisIndex: xi, zoomOnMouseWheel: true, moveOnMouseMove: true, minValueSpan: 15 },
+      { type: 'inside', xAxisIndex: xi, zoomOnMouseWheel: true, moveOnMouseMove: true, minValueSpan: 15, ...(zoom ?? {}) },
       {
-        type: 'slider', xAxisIndex: xi, height: 26, bottom: 8, left: GRID_LEFT, right: GRID_RIGHT, brushSelect: false,
+        type: 'slider', xAxisIndex: xi, height: 26, bottom: 8, left: GRID_LEFT, right: GRID_RIGHT, brushSelect: false, ...(zoom ?? {}),
         borderColor: '#e2e8f0', backgroundColor: '#f8fafc', fillerColor: 'rgba(58,79,215,0.12)',
         dataBackground: { lineStyle: { color: '#cbd5e1' }, areaStyle: { color: 'rgba(148,163,184,0.18)' } },
         selectedDataBackground: { lineStyle: { color: ACCENT }, areaStyle: { color: 'rgba(58,79,215,0.15)' } },
         handleStyle: { color: '#fff', borderColor: ACCENT }, moveHandleStyle: { color: ACCENT }, textStyle: { color: MUTED, fontSize: 11 },
       },
     ],
-    series: buildSeries(m, { reveal: null, showMA: true, showLevels: true, showFlags: true, showBreakouts: true, span: [m.dates[0], m.dates[m.last]] }),
+    series: buildSeries(m, { reveal: null, showMA: true, showLevels: true, showFlags: true, showBreakouts: true, showSd: sdOn, span: [m.dates[0], m.dates[m.last]] }),
   }
 }
